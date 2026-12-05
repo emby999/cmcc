@@ -1,8 +1,9 @@
-// 京东赚话费（DATAWALLET）请求抓取：存下签到/任务接口的请求体模板 + 京东 Cookie(pt_key/pt_pin)，
-// 供定时脚本回放。只存 api.m.jd.com 且 functionId 含 DATAWALLET 的请求；通知只报字段名不报值。
+// 京东赚话费请求抓取：存下签到/任务接口的请求体模板 + 京东 Cookie(pt_key/pt_pin)，
+// 供定时脚本回放。抓两类：functionId 含 DATAWALLET 的（签到）与 dwapp_ 开头的（任务 dwapp_task_dwRecord/dwReceive 等）；
+// 通知只报字段名不报值。
 var url = ($request && $request.url) || "";
 var fid = /[?&]functionId=([^&]+)/.exec(url);
-if (fid && fid[1].indexOf("DATAWALLET") !== -1) {
+if (fid && (fid[1].indexOf("DATAWALLET") !== -1 || fid[1].indexOf("dwapp_") === 0)) {
   var name = fid[1];
   var headers = $request.headers || {};
   var cookie = headers["Cookie"] || headers["cookie"] || "";
