@@ -25,16 +25,26 @@ function getData(k) { try { return $prefs.valueForKey(k); } catch (e) { return n
 function setData(v, k) { try { return $prefs.setValueForKey(v, k); } catch (e) { return false; } }
 
 const BOXJS_APP_ID = "CMCC.checkin";
-function boxRaw() {
+function boxStores() {
+  var stores = [];
+  var keys = ["@boxjs." + BOXJS_APP_ID, "@boxjs.rl_" + BOXJS_APP_ID];
   try {
-    var raw = $prefs.valueForKey("@boxjs." + BOXJS_APP_ID);
-    if (raw) { var o = JSON.parse(raw); if (o && typeof o === "object") return o; }
+    if (typeof $prefs.allKeys === "function") {
+      $prefs.allKeys().forEach(function (k) { if (String(k).indexOf(BOXJS_APP_ID) !== -1 && keys.indexOf(k) === -1) keys.push(k); });
+    }
   } catch (e) {}
-  return null;
+  keys.forEach(function (k) {
+    try {
+      var raw = $prefs.valueForKey(k);
+      if (raw) { var o = JSON.parse(raw); if (o && typeof o === "object") stores.push(o); }
+    } catch (e) {}
+  });
+  return stores;
 }
 function boxGet(key) {
-  var o = boxRaw();
-  if (o) {
+  var stores = boxStores();
+  for (var s = 0; s < stores.length; s++) {
+    var o = stores[s];
     if (o[key] != null && o[key] !== "") return o[key];
     var pools = [o.datas, o.data, o.settings];
     for (var i = 0; i < pools.length; i++) {
@@ -158,7 +168,7 @@ function httpGet(url, headers) {
 }
 function httpPost(url, body, headers) {
   var h = Object.assign({ "Content-Type": "application/json;charset=UTF-8" }, headers || {});
-  return $task.fetch({ url: url, method: "POST", headers: h, body: body, timeout: HTTP_TIMEOUT }).then(function (resp) {
+  return $task.fetch({ url: url, method: "POST", headers: h, body: (typeof body === "string" ? body : JSON.stringify(body || {})), timeout: HTTP_TIMEOUT }).then(function (resp) {
     return { status: resp.statusCode, headers: resp.headers || {}, body: resp.body };
   });
 }
@@ -263,6 +273,7 @@ async function mintSession(acc) {
       jwtToken: attempts[a][0], token: attempts[a][1]
     };
     var r = await httpPost(postUrl, body, { "User-Agent": "leadeon/chinamobile/1.0" });
+    log("sso post status=" + r.status + " body=" + String(r.body || "").slice(0, 200));
     var j = parseJsonSafe(r.body) || {};
     if (j.code === "SUCCESS" && j.data) { data = j.data; break; }
     lastMsg = (j.code || "?") + " " + (j.msg || j.message || "");
