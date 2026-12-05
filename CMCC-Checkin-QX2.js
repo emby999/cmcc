@@ -180,13 +180,21 @@ function captureBindPhone() {
     var found = "";
     for (var a = 0; a < phones.length && !found; a++) { if (body.indexOf(phones[a]) !== -1) found = phones[a]; }
     if (!found) {
-      var ms = body.match(/1\d{2}\*+\d{4}/g) || [];
+      var ms = body.match(/1\d{2}[\*xX]+\d{4}/g) || [];
       for (var b = 0; b < ms.length && !found; b++) {
         var head = ms[b].slice(0, 3), tail = ms[b].slice(-4);
         for (var c = 0; c < phones.length; c++) { if (phones[c].slice(0, 3) === head && phones[c].slice(-4) === tail) { found = phones[c]; break; } }
       }
     }
-    if (!found) { log("markstatus 未识别号码 body=" + String(body).slice(0, 200)); $done({}); return; }
+    if (!found) {
+      log("markstatus 未识别号码 FULLBODY=" + String(body).slice(0, 1500));
+      var diagAt = parseInt(getData("cmcc_bind_diag_at") || "0", 10);
+      if (Date.now() - diagAt > 3600 * 1000) {
+        setData(String(Date.now()), "cmcc_bind_diag_at");
+        notify("⚠️ 签到页打开了但没认出号码", "", "把 QX 日志里「markstatus 未识别号码」那行截图发我，我按返回内容改识别。");
+      }
+      $done({}); return;
+    }
     var at = parseInt(getData("cmcc_app_token_at") || "0", 10);
     var ticket = getData("cmcc_app_token") || "";
     if (ticket && Date.now() - at < 30 * 60 * 1000) {
@@ -463,17 +471,7 @@ async function runCheckin(acc) {
     var session = await mintSession(acc);
     return runWithSession(session);
   }
-  var sessions = loadSessions();
-  if (sessions.length) {
-    var lastErr = null;
-    for (var i = 0; i < sessions.length; i++) {
-      try {
-        return await runWithSession({ sessionCookie: { name: sessions[i].name, value: sessions[i].value }, referer: BASE + "/qwhdhub/qwhdmark/" + ACTIVITY_ID + "?channelId=" + CHANNEL_ID });
-      } catch (e) { lastErr = e; }
-    }
-    throw lastErr || new Error("抓到的会话已失效");
-  }
-  throw new Error("无可用凭证：先打开移动 App 首页停留几秒抓票据（或把票据粘到 BoxJS 的 ck 里）");
+  throw new Error("该号未绑定票据：用这个号登录 App，打开一次签到页完成绑定");
 }
 
 // ------------------------------------------------------------ 定时模式
