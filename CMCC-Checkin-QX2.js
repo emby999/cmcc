@@ -117,6 +117,7 @@ function captureTicket() {
     var old = getData("cmcc_app_token") || "";
     if (old !== cookie) {
       setData(cookie, "cmcc_app_token");
+      setData(String(Date.now()), "cmcc_app_token_at");
       try {
         var pool = JSON.parse(getData("cmcc_tickets") || "[]");
         if (!Array.isArray(pool)) pool = [];
@@ -166,6 +167,38 @@ function captureMain() {
   } catch (e) {
     log("抓取异常: " + (e.message || e));
   }
+  $done({});
+}
+
+// 按号码绑定：markstatus 响应里带当前登录号（明文或打码），识别后把刚抓到的票据绑到该号名下。
+function captureBindPhone() {
+  try {
+    var body = ($response && $response.body) || "";
+    var arg = parseArgument();
+    var phones = [];
+    for (var i = 1; i <= 4; i++) { var p = String(arg["phone" + i] || "").trim(); if (/^1\d{10}$/.test(p)) phones.push(p); }
+    var found = "";
+    for (var a = 0; a < phones.length && !found; a++) { if (body.indexOf(phones[a]) !== -1) found = phones[a]; }
+    if (!found) {
+      var ms = body.match(/1\d{2}\*+\d{4}/g) || [];
+      for (var b = 0; b < ms.length && !found; b++) {
+        var head = ms[b].slice(0, 3), tail = ms[b].slice(-4);
+        for (var c = 0; c < phones.length; c++) { if (phones[c].slice(0, 3) === head && phones[c].slice(-4) === tail) { found = phones[c]; break; } }
+      }
+    }
+    if (!found) { log("markstatus 未识别号码 body=" + String(body).slice(0, 200)); $done({}); return; }
+    var at = parseInt(getData("cmcc_app_token_at") || "0", 10);
+    var ticket = getData("cmcc_app_token") || "";
+    if (ticket && Date.now() - at < 30 * 60 * 1000) {
+      if (savedTicketFor(found) !== ticket) {
+        saveTicketFor(found, ticket);
+        notify("✅ 票据已按号码绑定", phoneTag(found), "这个号的票据已存好。继续换下一个号登录、打开签到页，直到每个号都绑定。");
+        log("ticket bound for " + phoneTag(found));
+      } else log("票据已绑定过 " + phoneTag(found));
+    } else {
+      log("识别到 " + phoneTag(found) + " 但无近期票据（先打开 App 首页停几秒再进签到页）");
+    }
+  } catch (e) { log("绑定异常: " + (e.message || e)); }
   $done({});
 }
 
@@ -280,13 +313,11 @@ async function mintSession(acc) {
   function addTicket(t) { if (t && ticketSet.indexOf(t) === -1) ticketSet.push(t); }
   addTicket(acc.ticket);
   addTicket(savedTicketFor(acc.phone));
-  addTicket(getData("cmcc_app_token") || "");
-  ticketPool().forEach(addTicket);
   var attempts = [];
   if (jwt) ticketSet.forEach(function (t) { attempts.push([jwt, t]); });
   ticketSet.forEach(function (t) { attempts.push(["", t]); });
   if (jwt) attempts.push([jwt, ""]);
-  if (!attempts.length) throw new Error("无票据无 JWT（该号还没抓过票据）");
+  if (!attempts.length) throw new Error("该号未绑定票据：用这个号登录 App，打开一次签到页完成绑定");
   var data = null, lastMsg = "";
   for (var a = 0; a < attempts.length; a++) {
     var body = {
@@ -427,7 +458,7 @@ async function runWithSession(session) {
 
 async function runCheckin(acc) {
   var hasJwt = !!loadJwt(acc.phone);
-  var hasTicket = !!(acc.ticket || savedTicketFor(acc.phone) || getData("cmcc_app_token") || ticketPool().length);
+  var hasTicket = !!(acc.ticket || savedTicketFor(acc.phone));
   if (hasJwt || hasTicket) {
     var session = await mintSession(acc);
     return runWithSession(session);
@@ -462,7 +493,7 @@ async function cronMain() {
     var rec = null;
     try { rec = JSON.parse(getData("cmcc_acc_" + phone) || "null"); } catch (e) {}
     var rawCk = String(arg["ck" + i] || "").trim();
-    var ticket = (rawCk.indexOf("ticketID") !== -1 || rawCk.indexOf("JSESSIONID") !== -1) ? rawCk : "";
+    var ticket = (rawCk.indexOf("ticketID") !== -1 || rawCk.indexOf("JSESSIONID") !== -1) ? rawCk : savedTicketFor(phone);
     accounts.push({
       phone: phone, ticket: ticket,
       province: String((rec && rec.province) || arg.province || "731"),
@@ -520,7 +551,9 @@ async function cronMain() {
 }
 
 // ------------------------------------------------------------ 入口
-if (typeof $request !== "undefined" && $request) {
+if (typeof $response !== "undefined" && $response && typeof $request !== "undefined" && $request && String($request.url || "").indexOf("mark31/markstatus") !== -1) {
+  captureBindPhone();
+} else if (typeof $request !== "undefined" && $request) {
   captureMain();
 } else {
   cronMain();
