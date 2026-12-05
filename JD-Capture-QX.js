@@ -17,11 +17,9 @@ if (fid && (fid[1].indexOf("DATAWALLET") !== -1 || fid[1].indexOf("dwapp_") === 
   var isNew = !store[name];
   store[name] = { body: $request.body || "", at: Date.now() };
   try { $prefs.setValueForKey(JSON.stringify(store), "jd_dw_templates"); } catch (e) {}
-  if (isNew) {
-    var keys = "";
-    try { keys = Object.keys(JSON.parse($request.body || "{}")).join(","); } catch (e) { keys = "非JSON体"; }
-    $notify("京东抓取: " + name, "", "字段: " + (keys || "空"));
-    console.log("[jd-capture] " + name + " keys=" + keys);
-  }
+  var keys = "";
+  try { keys = Object.keys(JSON.parse($request.body || "{}")).join(","); } catch (e) { keys = "非JSON体"; }
+  $notify("京东抓取: " + name, isNew ? "新存模板" : "模板已存过，本次更新", "字段: " + (keys || "空"));
+  console.log("[jd-capture] " + name + " new=" + isNew + " keys=" + keys);
 }
 $done({});
