@@ -171,7 +171,7 @@ function captureMain() {
 }
 
 // 按号码绑定：markstatus 响应里带当前登录号（明文或打码），识别后把刚抓到的票据绑到该号名下。
-function captureBindPhone() {
+async function captureBindPhone() {
   try {
     var body = ($response && $response.body) || "";
     var arg = parseArgument();
@@ -193,18 +193,35 @@ function captureBindPhone() {
         setData(String(Date.now()), "cmcc_bind_diag_at");
         notify("⚠️ 签到页打开了但没认出号码", "", "把 QX 日志里「markstatus 未识别号码」那行截图发我，我按返回内容改识别。");
       }
-      $done({}); return;
-    }
-    var at = parseInt(getData("cmcc_app_token_at") || "0", 10);
-    var ticket = getData("cmcc_app_token") || "";
-    if (ticket && Date.now() - at < 30 * 60 * 1000) {
-      if (savedTicketFor(found) !== ticket) {
-        saveTicketFor(found, ticket);
-        notify("✅ 票据已按号码绑定", phoneTag(found), "这个号的票据已存好。继续换下一个号登录、打开签到页，直到每个号都绑定。");
-        log("ticket bound for " + phoneTag(found));
-      } else log("票据已绑定过 " + phoneTag(found));
     } else {
-      log("识别到 " + phoneTag(found) + " 但无近期票据（先打开 App 首页停几秒再进签到页）");
+      var at = parseInt(getData("cmcc_app_token_at") || "0", 10);
+      var ticket = getData("cmcc_app_token") || "";
+      if (ticket && Date.now() - at < 30 * 60 * 1000) {
+        var changed = savedTicketFor(found) !== ticket;
+        if (changed) { saveTicketFor(found, ticket); log("ticket bound for " + phoneTag(found)); }
+        // 票据只在刚登录时有效（切号即作废），绑定当场就换成 30 天 JWT 存好
+        if (changed || !loadJwt(found)) {
+          var rec = null;
+          try { rec = JSON.parse(getData("cmcc_acc_" + found) || "null"); } catch (e) {}
+          var acc = {
+            phone: found, ticket: ticket,
+            province: String((rec && rec.province) || arg.province || "731"),
+            city: String((rec && rec.city) || arg.city || "0731")
+          };
+          try {
+            await mintSession(acc);
+            notify("✅ 绑定完成，30 天免抓", phoneTag(found), "票据已绑定并当场换好 JWT。继续换下一个号登录、打开签到页，直到每个号都绑定完成。");
+            log("bind+mint ok for " + phoneTag(found));
+          } catch (e) {
+            notify("⚠️ 票据已绑定但换 JWT 失败", phoneTag(found), (e.message || e) + "。保持这个号登录，重新打开一次签到页再试。");
+            log("bind mint failed for " + phoneTag(found) + ": " + (e.message || e));
+          }
+        } else {
+          log("票据与 JWT 均已就绪 " + phoneTag(found));
+        }
+      } else {
+        log("识别到 " + phoneTag(found) + " 但无近期票据（先打开 App 首页停几秒再进签到页）");
+      }
     }
   } catch (e) { log("绑定异常: " + (e.message || e)); }
   $done({});
