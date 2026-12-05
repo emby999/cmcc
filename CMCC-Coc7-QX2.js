@@ -1,5 +1,6 @@
-// 中国移动「7日打卡分百万」自动打卡（Quantumult X，独立脚本 v3（QX4 现换会话））
-// 与签到有礼是两个活动：本脚本只做 coc web6 的 7 日打卡，单独任务、单独通知。
+// 中国移动「7日打卡分百万」自动打卡 + 天天夺宝（Quantumult X，独立脚本 v3（QX4 现换会话））
+// 与签到有礼是两个活动：本脚本只做 coc web6 的 7 日打卡与同页「立即夺宝」抽奖，单独任务、单独通知。
+// 夺宝链路取自活动页前端代码：分享任务（task/task）+1 次机会 -> templatePrize（夺宝活动号）抽奖，每日上限 2 次+分享 1 次。
 // 身份复用签到脚本抓到的会话 Cookie（$prefs 里的 cmcc_sessions_v2）：
 // 会话 -> getYDRZToken 现签 ext -> loginCheck（aurora 加密）换 User-Token -> 查打卡 -> templatePrize。
 // 链路移植自 QLPublic 中国移动.py 的 coc7，加密已与参考实现逐字节核对。
@@ -120,19 +121,115 @@ async function runCoc7(session) {
   var info1 = (parseJsonSafe(q1.body) || {}).data || {};
   var days = dateListOf(q1.body);
   log("coc7 query: " + String(q1.body || "").slice(0, 300));
+  var clockLines = [];
   var already = info1.todayClockIn === true || info1.todayClockIn === 1 || info1.todayClockIn === "1" || containsToday(days);
-  if (already) return ["[7日打卡] 今日已打卡（连签 " + (info1.consecutiveDays != null ? info1.consecutiveDays : days.length) + " 天）"];
-  var pz = await httpPost(COC_BASE + "/coc/activities/prize/templatePrize", COC7_PRIZE_BODY, h2);
-  var j2 = parseJsonSafe(pz.body) || {};
-  log("coc7 prize: " + String(pz.body || "").slice(0, 300));
-  if (String(j2.code) === "0") {
-    var q2 = await httpPost(COC_BASE + "/coc/activities/prize/consecutiveClockInQuery", COC7_ACTIVITY_BODY, h2);
-    var info2 = (parseJsonSafe(q2.body) || {}).data || {};
-    var days2 = dateListOf(q2.body);
-    return ["[7日打卡] 打卡成功（连签 " + (info2.consecutiveDays != null ? info2.consecutiveDays : days2.length) + " 天）"];
+  if (already) {
+    clockLines.push("[7日打卡] 今日已打卡（连签 " + (info1.consecutiveDays != null ? info1.consecutiveDays : days.length) + " 天）");
+  } else {
+    var pz = await httpPost(COC_BASE + "/coc/activities/prize/templatePrize", COC7_PRIZE_BODY, h2);
+    var j2 = parseJsonSafe(pz.body) || {};
+    log("coc7 prize: " + String(pz.body || "").slice(0, 300));
+    if (String(j2.code) === "0") {
+      var q2 = await httpPost(COC_BASE + "/coc/activities/prize/consecutiveClockInQuery", COC7_ACTIVITY_BODY, h2);
+      var info2 = (parseJsonSafe(q2.body) || {}).data || {};
+      var days2 = dateListOf(q2.body);
+      clockLines.push("[7日打卡] 打卡成功（连签 " + (info2.consecutiveDays != null ? info2.consecutiveDays : days2.length) + " 天）");
+    } else if (String(j2.code) === "1000006002") {
+      clockLines.push("[7日打卡] 今日已打卡（服务端判重复打卡）");
+    } else {
+      clockLines.push("[7日打卡] 打卡失败: " + (j2.code || "?") + " " + (j2.msg || j2.message || ""));
+    }
   }
-  if (String(j2.code) === "1000006002") return ["[7日打卡] 今日已打卡（服务端判重复打卡）"];
-  return ["[7日打卡] 打卡失败: " + (j2.code || "?") + " " + (j2.msg || "")];
+  var tLines = await runTreasure(h2);
+  return clockLines.concat(tLines);
+}
+
+// ---------------- 天天夺宝（同页抽奖，活动号/任务号取自活动页正式环境配置）
+var TREASURE_ACTIVITY_BODY = '{"activityId":2125485811118845952}';
+var TREASURE_TASK_BODY = '{"activityId":2125485811118845952,"taskId":2125493622409601024,"extParam":{"touchCode":"P00000001090"}}';
+var TREASURE_PRIZE_BODY = '{"activityId":2125485811118845952,"touchCode":"P00000001090"}';
+// [产品码, 奖品ID, 名称]（活动页奖品表）
+var TREASURE_PRIZES = [
+  ["130000011348", "2125498579342376960", "5元话费券"],
+  ["130000011349", "2125500023245320192", "8.8元话费券"],
+  ["130000011350", "2125500412184129536", "6.6元话费券"],
+  ["130000011351", "2125500649058111488", "0.6元话费券"],
+  ["130000011352", "2125500649058111488", "0.8元话费券"],
+  ["130000011353", "2125500735773655040", "1.5元话费券"],
+  ["130000011354", "2125500855579680768", "1GB流量券"],
+  ["2610131533086708", "2125486356143644672", "小米取暖器"],
+  ["2610131537596693", "2125486463267188736", "徕芬LF03吹风机"],
+  ["2610131541596684", "2125486672440143872", "柏翠咖啡机"],
+  ["2610131545366928", "2125486780325920768", "Apple Watch SE"],
+  ["2610131547006478", "2125486933078548480", "AirPods Pro 3"],
+  ["2610131549246636", "2125487197434351616", "影石Insta360 Go Ultra相机"],
+  ["2610131551266312", "2125488582400253952", "马歇尔Acton3音响"],
+  ["2610131552596897", "2125489200028368896", "大疆Osmo Pocket 4"],
+  ["2610131557596162", "2125489390263861248", "MacBook Neo"],
+  ["2610131556586083", "2125489519152746496", "华为Mate 90"],
+  ["2610131559566702", "2125489638522892288", "华为Pura X View"],
+  ["2610131602326598", "2125489775183527936", "尼康Z5 II相机"],
+  ["2610131603596993", "2125490736866787328", "iPhone 18 Pro"],
+  ["2611021445326404", "2125490341007081472", "音乐节门票"]
+];
+function treasurePrizeName(data) {
+  if (!data || typeof data !== "object") return "";
+  var direct = data.prizeName || data.name || data.title || data.awardName || "";
+  if (direct) return String(direct);
+  var s = "";
+  try { s = JSON.stringify(data); } catch (e) {}
+  for (var i = 0; i < TREASURE_PRIZES.length; i++) {
+    if (s.indexOf(TREASURE_PRIZES[i][1]) !== -1 || s.indexOf(TREASURE_PRIZES[i][0]) !== -1) return TREASURE_PRIZES[i][2];
+  }
+  if (/谢谢|未中奖|再接再厉/.test(s)) return "未中奖";
+  return "";
+}
+function drawNumOf(body) {
+  var o = parseJsonSafe(body) || {};
+  var d = o.data;
+  if (typeof d === "number") return d;
+  if (d && typeof d === "object") {
+    var keys = ["drawNum", "num", "count", "remainNum", "surplusNum", "leftNum", "chanceNum", "dayNum"];
+    for (var i = 0; i < keys.length; i++) if (typeof d[keys[i]] === "number") return d[keys[i]];
+  }
+  return null;
+}
+function sleep(ms) {
+  return new Promise(function (res) { if (typeof setTimeout === "function") setTimeout(res, ms); else res(); });
+}
+async function runTreasure(h2) {
+  var lines = [];
+  try {
+    var n0 = await httpPost(COC_BASE + "/coc/activities/prize/drawDayNum", TREASURE_ACTIVITY_BODY, h2);
+    log("treasure drawDayNum(before): " + String(n0.body || "").slice(0, 300));
+    var tk = await httpPost(COC_BASE + "/coc/activities/task/task", TREASURE_TASK_BODY, h2);
+    var tkj = parseJsonSafe(tk.body) || {};
+    log("treasure task: " + String(tk.body || "").slice(0, 300));
+    var n1 = await httpPost(COC_BASE + "/coc/activities/prize/drawDayNum", TREASURE_ACTIVITY_BODY, h2);
+    log("treasure drawDayNum(after task): " + String(n1.body || "").slice(0, 300));
+    var remain = drawNumOf(n1.body);
+    var wins = [];
+    var attempts = 0;
+    var lastErr = "";
+    for (var i = 0; i < 3; i++) {
+      if (remain !== null && remain <= 0) break;
+      var dr = await httpPost(COC_BASE + "/coc/activities/prize/templatePrize", TREASURE_PRIZE_BODY, h2);
+      var dj = parseJsonSafe(dr.body) || {};
+      log("treasure draw " + (i + 1) + ": " + String(dr.body || "").slice(0, 300));
+      if (String(dj.code) !== "0") { lastErr = (dj.code || "?") + " " + (dj.msg || dj.message || ""); break; }
+      attempts++;
+      var nm = treasurePrizeName(dj.data);
+      wins.push(nm || "已抽奖（奖品见「我的奖品」）");
+      if (remain !== null) remain--;
+      await sleep(1200);
+    }
+    var shareNote = String(tkj.code) === "0" ? "分享任务已提交（+1次）" : "分享任务: " + (tkj.code || "?") + " " + (tkj.msg || tkj.message || "");
+    if (attempts > 0) lines.push("[7日打卡] 夺宝 " + attempts + " 次: " + wins.join("、") + "（" + shareNote + "）");
+    else lines.push("[7日打卡] 夺宝未抽成: " + (lastErr || "今日次数已用完") + "（" + shareNote + "）");
+  } catch (e) {
+    lines.push("[7日打卡] 夺宝异常: " + (e.message || e));
+  }
+  return lines;
 }
 
 var COC_BASE = "https://dev.coc.10086.cn";
