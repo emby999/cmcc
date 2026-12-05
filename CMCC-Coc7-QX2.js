@@ -468,16 +468,20 @@ async function mintSession(acc) {
   if (!data) throw new Error("appTokenLogin 失败: " + lastMsg);
   if (data.jwt) saveJwt(acc.phone, data.jwt);
   var page = data.url || actUrl;
-  var pr = await httpGet(page, { "User-Agent": USER_AGENT, "Referer": BASE + "/" });
-  var tok = extractSessionToken(pr.headers);
+  var tok = null;
+  var variants = [{ jwtToken: loadJwt(acc.phone) || "", token: "" }, { jwtToken: "", token: ticket }, { jwtToken: loadJwt(acc.phone) || "", token: ticket }];
+  for (var v = 0; v < variants.length && !tok; v++) {
+    if (!variants[v].jwtToken && !variants[v].token) continue;
+    var vb = { provinceCode: acc.province, cityCode: acc.city, activityId: ACTIVITY_ID, appVersionCode: "12.5.4", userCheckId: "" };
+    vb.jwtToken = variants[v].jwtToken; vb.token = variants[v].token;
+    var vr = await httpPost(BASE + "/qwhdhub/user/appTokenLogin", vb, { "User-Agent": "leadeon/chinamobile/1.0", "Origin": BASE, "login-check": "1", "X-Requested-With": "com.greenpoint.android.mc10086.activity", "Referer": page });
+    tok = extractSessionToken(vr.headers);
+    log("user/appTokenLogin variant " + v + " status=" + vr.status + " tok=" + (tok ? tok.name : "none") + " body=" + String(vr.body || "").slice(0, 120));
+  }
   if (!tok) {
-    var variants = [{ jwtToken: loadJwt(acc.phone) || "", token: "" }, { jwtToken: "", token: ticket }];
-    for (var v = 0; v < variants.length && !tok; v++) {
-      var vb = { provinceCode: acc.province, cityCode: acc.city, activityId: ACTIVITY_ID, appVersionCode: "12.5.4", userCheckId: "" };
-      vb.jwtToken = variants[v].jwtToken; vb.token = variants[v].token;
-      var vr = await httpPost(BASE + "/qwhdhub/user/appTokenLogin", vb, { "User-Agent": "leadeon/chinamobile/1.0", "Origin": BASE, "login-check": "1", "X-Requested-With": "com.greenpoint.android.mc10086.activity", "Referer": page });
-      tok = extractSessionToken(vr.headers);
-    }
+    var pr = await httpGet(page, { "User-Agent": USER_AGENT, "Referer": BASE + "/" });
+    tok = extractSessionToken(pr.headers);
+    log("page GET tok=" + (tok ? tok.name : "none"));
   }
   if (!tok) throw new Error("未取得活动会话令牌");
   return { sessionCookie: tok, referer: page };
