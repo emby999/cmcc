@@ -17,7 +17,7 @@ const USER_AGENT = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) Apple
 const ACTIVITY_ID = "1021122301";
 const CHANNEL_ID = "P00000109876";
 const HTTP_TIMEOUT = 30;
-const SCRIPT_MODE = "checkin";
+const SCRIPT_MODE = "checkin"; // QX4: 票据/JWT 现换会话
 
 function log(m) { console.log("[中国移动] " + m); }
 function notify(title, sub, body) { try { $notify(title, sub || "", body || ""); } catch (e) {} }
@@ -89,7 +89,24 @@ function captureSessionCookie() {
   $done({});
 }
 
+
+// 原生票据抓取：client.app.coc.10086.cn 任意请求的 Cookie 头（含 JSESSIONID/UID/ticketID）
+// 这是长效凭证：换 JWT（30 天）靠它引导，之后每次现换 30 分钟活动会话。
+function captureTicket() {
+  var headers = $request.headers || {};
+  var cookie = headers["Cookie"] || headers["cookie"] || "";
+  if (!cookie || (cookie.indexOf("ticketID") === -1 && cookie.indexOf("JSESSIONID") === -1)) { $done({}); return; }
+  var old = getData("cmcc_app_token") || "";
+  if (old !== cookie) {
+    setData(cookie, "cmcc_app_token");
+    notify("✅ 移动原生票据已保存", "", "长效凭证已更新，签到将用它换 JWT 现换会话。");
+    log("ticket saved len=" + cookie.length);
+  }
+  $done({});
+}
+
 function captureMain() {
+  if (($request.url || "").indexOf("client.app.coc.10086.cn") !== -1) { captureTicket(); return; }
   var url = "";
   try { url = String(($request && $request.url) || ""); } catch (e) {}
   if (url.indexOf("/qwhdhub/api/mark/") >= 0) { captureSessionCookie(); return; }
@@ -214,47 +231,49 @@ function apiHeaders(referer, sc) {
   return h;
 }
 
-async function exchangeSession(acc) {
+async function mintSession(acc) {
   var actUrl = BASE + "/qwhdhub/qwhdmark/" + ACTIVITY_ID + "?channelId=" + CHANNEL_ID;
-  var loginResp = await httpGet(SSO_LOGIN + "?dlwmh=true&actUrl=" + encodeURIComponent(actUrl), { "user-agent": USER_AGENT, "accept-language": "zh-CN,zh-Hans;q=0.9" });
-  if (loginResp.status < 200 || loginResp.status >= 400) throw new Error("登录页请求失败（HTTP " + loginResp.status + "），SSO 入口可能已变更");
-  var m = String(loginResp.body || "").match(/loginPath\s*=\s*'([^']+)'/);
-  if (!m) throw new Error("登录页未返回 sid，SSO 入口可能已变更");
-  var loginPath = m[1];
-  var loginUrl = loginPath.indexOf("/qwhdsso") === 0 ? BASE + loginPath : BASE + "/qwhdsso" + loginPath;
-  var baseBody = {
-    provinceCode: acc.province,
-    cityCode: acc.city,
-    userCheckId: parseInt(acc.phone, 10).toString(16),
-    carrierOperator: "002",
-    appVersionCode: "12.5.2",
-    took: 120 + Math.floor(Math.random() * 781)
-  };
-  var resp = null;
+  var loginResp = await httpGet(SSO_LOGIN + "?dlwmh=true&actUrl=" + encodeURIComponent(actUrl), { "User-Agent": USER_AGENT });
+  var m = /loginPath\s*=\s*'([^']+)'/.exec(loginResp.body || "");
+  if (!m) throw new Error("SSO 登录页未返回 sid");
+  var postUrl = BASE + "/qwhdsso" + m[1];
   var jwt = loadJwt(acc.phone);
-  if (jwt) {
-    try {
-      var r = await httpPost(loginUrl, JSON.stringify(Object.assign({}, baseBody, { jwtToken: jwt, token: acc.ck })), {});
-      var cand = parseJsonSafe(r.body) || {};
-      if (cand.code === "SUCCESS") { resp = cand; log("[" + phoneTag(acc.phone) + "] jwt 续期成功"); }
-      else log("[" + phoneTag(acc.phone) + "] jwt 续期失败(" + (cand.msg || cand.code) + ")，回落 ck 引导");
-    } catch (e) { log("[" + phoneTag(acc.phone) + "] jwt 续期异常(" + e.message + ")，回落 ck 引导"); }
+  var ticket = acc.ticket || getData("cmcc_app_token") || "";
+  var attempts = [];
+  if (jwt && ticket) attempts.push([jwt, ticket]);
+  if (ticket) attempts.push(["", ticket]);
+  if (jwt) attempts.push([jwt, ""]);
+  if (!attempts.length) throw new Error("无票据无 JWT");
+  var data = null, lastMsg = "";
+  for (var a = 0; a < attempts.length; a++) {
+    var body = {
+      provinceCode: acc.province, cityCode: acc.city,
+      userCheckId: parseInt(acc.phone, 10).toString(16),
+      carrierOperator: "002", appVersionCode: "12.5.4",
+      took: 120 + Math.floor(Math.random() * 780),
+      jwtToken: attempts[a][0], token: attempts[a][1]
+    };
+    var r = await httpPost(postUrl, body, { "User-Agent": "leadeon/chinamobile/1.0" });
+    var j = parseJsonSafe(r.body) || {};
+    if (j.code === "SUCCESS" && j.data) { data = j.data; break; }
+    lastMsg = (j.code || "?") + " " + (j.msg || j.message || "");
   }
-  if (!resp) {
-    var r2 = await httpPost(loginUrl, JSON.stringify(Object.assign({}, baseBody, { jwtToken: null, token: acc.ck })), {});
-    resp = parseJsonSafe(r2.body) || {};
-    if (resp.code !== "SUCCESS") throw new Error("appTokenLogin 失败: " + (resp.code || "?") + " " + (resp.msg || "") + " —— 通常是 ck 过期，请重新抓取或更新参数");
-  }
-  var data = resp.data || {};
+  if (!data) throw new Error("appTokenLogin 失败: " + lastMsg);
   if (data.jwt) saveJwt(acc.phone, data.jwt);
-  if (!data.url) throw new Error("appTokenLogin 未返回活动页 URL");
-  if (data.url.indexOf("https://wx.10086.cn") !== 0) throw new Error("活动页 URL 不在 wx.10086.cn 域内，已拒绝");
-  var pageResp = await httpGet(data.url, { "user-agent": USER_AGENT, "accept-language": "zh-CN,zh-Hans;q=0.9" });
-  if (pageResp.status < 200 || pageResp.status >= 400) throw new Error("活动页请求失败（HTTP " + pageResp.status + "）");
-  var sc = extractSessionToken(pageResp.headers);
-  if (!sc) throw new Error("活动页未下发会话 Cookie");
-  log("[" + phoneTag(acc.phone) + "] 活动会话建立成功");
-  return { sessionCookie: sc, referer: actUrl };
+  var page = data.url || actUrl;
+  var pr = await httpGet(page, { "User-Agent": USER_AGENT, "Referer": BASE + "/" });
+  var tok = extractSessionToken(pr.headers);
+  if (!tok) {
+    var variants = [{ jwtToken: loadJwt(acc.phone) || "", token: "" }, { jwtToken: "", token: ticket }];
+    for (var v = 0; v < variants.length && !tok; v++) {
+      var vb = { provinceCode: acc.province, cityCode: acc.city, activityId: ACTIVITY_ID, appVersionCode: "12.5.4", userCheckId: "" };
+      vb.jwtToken = variants[v].jwtToken; vb.token = variants[v].token;
+      var vr = await httpPost(BASE + "/qwhdhub/user/appTokenLogin", vb, { "User-Agent": "leadeon/chinamobile/1.0", "Origin": BASE, "login-check": "1", "X-Requested-With": "com.greenpoint.android.mc10086.activity", "Referer": page });
+      tok = extractSessionToken(vr.headers);
+    }
+  }
+  if (!tok) throw new Error("未取得活动会话令牌");
+  return { sessionCookie: tok, referer: page };
 }
 
 async function queryMarkstatus(session) {
@@ -358,17 +377,23 @@ async function runWithSession(session) {
 }
 
 async function runCheckin(acc) {
-  var session = null;
-  for (var attempt = 1; attempt <= 2; attempt++) {
-    try {
-      session = await exchangeSession(acc);
-      break;
-    } catch (e) {
-      if (attempt === 2) throw e;
-      log("[" + phoneTag(acc.phone) + "] 会话异常(" + e.message + ")，重建后重试");
-    }
+  var hasJwt = !!loadJwt(acc.phone);
+  var hasTicket = !!(acc.ticket || getData("cmcc_app_token"));
+  if (hasJwt || hasTicket) {
+    var session = await mintSession(acc);
+    return runWithSession(session);
   }
-  return runWithSession(session);
+  var sessions = loadSessions();
+  if (sessions.length) {
+    var lastErr = null;
+    for (var i = 0; i < sessions.length; i++) {
+      try {
+        return await runWithSession({ sessionCookie: { name: sessions[i].name, value: sessions[i].value }, referer: BASE + "/qwhdhub/qwhdmark/" + ACTIVITY_ID + "?channelId=" + CHANNEL_ID });
+      } catch (e) { lastErr = e; }
+    }
+    throw lastErr || new Error("抓到的会话已失效");
+  }
+  throw new Error("无可用凭证：先打开移动 App 首页停留几秒抓票据（或把票据粘到 BoxJS 的 ck 里）");
 }
 
 // ------------------------------------------------------------ 定时模式
@@ -379,62 +404,31 @@ async function cronMain() {
   var allOk = true;
   var didWork = false;
 
-  // 路线 A：抓到的签到页会话 Cookie（当前 App 版本的主路线）
-  var sessions = loadSessions();
-  for (var s = 0; s < sessions.length; s++) {
-    var sess = sessions[s];
-    var label = "账号 " + (s + 1);
-    var session = {
-      sessionCookie: { name: sess.name, value: sess.value },
-      referer: BASE + "/qwhdhub/qwhdmark/" + ACTIVITY_ID + "?channelId=" + CHANNEL_ID
-    };
-    try {
-      if (mode === "keepalive") {
-        await queryMarkstatus(session);
-        log("[" + label + "] 会话保活成功");
-        sections.push("👤 " + label + "\n保活成功");
-      } else {
-        var r1 = await runWithSession(session);
-        if (!r1.ok) allOk = false;
-        sections.push("👤 " + label + "\n" + r1.lines.join("\n"));
-      }
-      didWork = true;
-    } catch (e) {
-      allOk = false;
-      didWork = true;
-      var hint1 = "\n会话多半已过期：打开 App 进一次签到有礼页，会自动重新抓取。";
-      sections.push("👤 " + label + "\n❌ " + (mode === "keepalive" ? "保活失败" : "签到失败") + ": " + (e.message || e) + hint1);
-      log("[" + label + "] 失败: " + (e.message || e));
-    }
-  }
-
-  // 路线 B：BoxJS 手机号 + ck（旧 SSO 链兜底）
+  // 账号：BoxJS 手机号（票据从抓取存档读，JWT 按号缓存 30 天，每次现换 30 分钟会话）
   var accounts = [];
-  var missing = [];
   for (var i = 1; i <= 4; i++) {
     var phone = String(arg["phone" + i] || (i === 1 ? arg.phonenumber : "") || "").trim();
     if (!phone) continue;
-    if (!/^1\d{10}$/.test(phone)) { missing.push("👤 " + phone + "\n手机号格式不对"); continue; }
+    if (!/^1\d{10}$/.test(phone)) { sections.push("👤 " + phone + "\n手机号格式不对"); allOk = false; continue; }
     var rec = null;
     try { rec = JSON.parse(getData("cmcc_acc_" + phone) || "null"); } catch (e) {}
-    var ck = String(arg["ck" + i] || "").trim() || (rec && rec.ck) || "";
-    var province = (rec && rec.province) || String(arg.province || "731");
-    var city = (rec && rec.city) || String(arg.city || "0731");
-    if (!ck) {
-      if (mode === "checkin" && !sessions.length) missing.push("👤 " + phoneTag(phone) + "\n还没抓到 ck：保持抓取重写开启，打开 App 签到页一次；或把 ck 手动填到 BoxJS 的 ck" + i);
-      continue;
-    }
-    accounts.push({ ck: ck, phone: phone, province: String(province), city: String(city) });
+    var rawCk = String(arg["ck" + i] || "").trim();
+    var ticket = (rawCk.indexOf("ticketID") !== -1 || rawCk.indexOf("JSESSIONID") !== -1) ? rawCk : "";
+    accounts.push({
+      phone: phone, ticket: ticket,
+      province: String((rec && rec.province) || arg.province || "731"),
+      city: String((rec && rec.city) || arg.city || "0731")
+    });
   }
-  if (missing.length) { allOk = false; sections = sections.concat(missing); }
+
   for (var j = 0; j < accounts.length; j++) {
     var acc = accounts[j];
     var tag = phoneTag(acc.phone);
     try {
       if (mode === "keepalive") {
-        await exchangeSession(acc);
-        log("[" + tag + "] 保活成功");
-        sections.push("👤 " + tag + "\n保活成功");
+        var ks = await mintSession(acc);
+        await queryMarkstatus(ks);
+        sections.push("👤 " + tag + "\n保活成功（凭证有效）");
       } else {
         var res = await runCheckin(acc);
         if (!res.ok) allOk = false;
@@ -442,25 +436,37 @@ async function cronMain() {
       }
       didWork = true;
     } catch (e) {
-      allOk = false;
-      didWork = true;
-      var hint = /appTokenLogin 失败/.test(String(e.message || "")) ? "\nck 已失效：打开 App 签到页重新抓，或更新 BoxJS 里的 ck" : "";
-      sections.push("👤 " + tag + "\n❌ " + (mode === "keepalive" ? "保活失败" : "签到失败") + ": " + (e.message || e) + hint);
+      allOk = false; didWork = true;
+      sections.push("👤 " + tag + "\n❌ " + (mode === "keepalive" ? "保活失败" : "签到失败") + ": " + (e.message || e));
       log("[" + tag + "] 失败: " + (e.message || e));
     }
   }
 
+  // 没配手机号时才走抓到的签到页会话（30 分钟有效，只适合刚抓完手动跑）
+  if (!accounts.length) {
+    var sessions = loadSessions();
+    for (var s = 0; s < sessions.length; s++) {
+      var sess = sessions[s];
+      var label = "账号 " + (s + 1);
+      var session = { sessionCookie: { name: sess.name, value: sess.value }, referer: BASE + "/qwhdhub/qwhdmark/" + ACTIVITY_ID + "?channelId=" + CHANNEL_ID };
+      try {
+        if (mode === "keepalive") { await queryMarkstatus(session); sections.push("👤 " + label + "\n保活成功"); }
+        else { var r1 = await runWithSession(session); if (!r1.ok) allOk = false; sections.push("👤 " + label + "\n" + r1.lines.join("\n")); }
+        didWork = true;
+      } catch (e) {
+        allOk = false; didWork = true;
+        sections.push("👤 " + label + "\n❌ 失败: " + (e.message || e) + "\n会话只有 30 分钟：请在 BoxJS 填手机号走票据/JWT 路线。");
+      }
+    }
+  }
+
   if (!didWork && !sections.length) {
-    if (mode === "checkin") notify("中国移动 ❌ 未配置账号", "", "先打开中国移动 App 进一次「签到有礼」页，脚本会自动抓取登录会话；或到 BoxJS「移动签到」填手机号 + ck。");
-    else log("无会话无账号，保活跳过");
-    $done();
-    return;
+    if (mode === "checkin") notify("中国移动 ❌ 未配置账号", "", "到 BoxJS「移动签到」填手机号，并打开移动 App 首页一次抓原生票据。");
+    else log("无账号，保活跳过");
+    $done(); return;
   }
-  if (mode === "checkin") {
-    notify("中国移动 " + (allOk ? "✅ 签到完成" : "❌ 签到失败"), "", sections.join("\n\n"));
-  } else if (!allOk) {
-    notify("中国移动 ❌ 保活失败", "", sections.join("\n\n") + "\n\n多半是会话/ck 已失效或 App 已退出登录，请打开 App 签到页重新抓取。");
-  }
+  var title = mode === "keepalive" ? "中国移动保活 " : "中国移动签到 ";
+  notify(title + (allOk ? "✅ 完成" : "❌ 有失败"), "", sections.join("\n\n"));
   $done();
 }
 
