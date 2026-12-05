@@ -109,6 +109,15 @@ function captureTicket() {
   var old = getData("cmcc_app_token") || "";
   if (old !== cookie) {
     setData(cookie, "cmcc_app_token");
+    try {
+      var pool = JSON.parse(getData("cmcc_tickets") || "[]");
+      if (!Array.isArray(pool)) pool = [];
+      pool = pool.filter(function (t) { return t && t.cookie && t.cookie !== cookie; });
+      pool.unshift({ cookie: cookie, saved_at: Date.now() });
+      while (pool.length > 6) pool.pop();
+      setData(JSON.stringify(pool), "cmcc_tickets");
+      log("ticket pool size=" + pool.length);
+    } catch (e) {}
     notify("✅ 移动原生票据已保存", "", "长效凭证已更新，签到将用它换 JWT 现换会话。");
     log("ticket saved len=" + cookie.length);
   }
@@ -173,6 +182,16 @@ function todayStr() {
 function parseJsonSafe(t) { try { return JSON.parse(t); } catch (e) { return null; } }
 function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
 function phoneTag(p) { return p ? ("手机尾号 " + String(p).slice(-4)) : "未知账号"; }
+
+function ticketPool() {
+  try {
+    var p = JSON.parse(getData("cmcc_tickets") || "[]");
+    if (Array.isArray(p)) return p.map(function (t) { return t && t.cookie; }).filter(Boolean);
+  } catch (e) {}
+  return [];
+}
+function savedTicketFor(phone) { return getData("cmcc_ticket_" + String(phone).slice(-4)) || ""; }
+function saveTicketFor(phone, ticket) { if (ticket) setData(ticket, "cmcc_ticket_" + String(phone).slice(-4)); }
 
 function jwtKey(phone) { return "cmcc_jwt_" + String(phone).slice(-4); }
 function loadJwt(phone) {
@@ -248,12 +267,17 @@ async function mintSession(acc) {
   if (!m) throw new Error("SSO 登录页未返回 sid");
   var postUrl = BASE + "/qwhdsso" + m[1];
   var jwt = loadJwt(acc.phone);
-  var ticket = acc.ticket || getData("cmcc_app_token") || "";
+  var ticketSet = [];
+  function addTicket(t) { if (t && ticketSet.indexOf(t) === -1) ticketSet.push(t); }
+  addTicket(acc.ticket);
+  addTicket(savedTicketFor(acc.phone));
+  addTicket(getData("cmcc_app_token") || "");
+  ticketPool().forEach(addTicket);
   var attempts = [];
-  if (jwt && ticket) attempts.push([jwt, ticket]);
-  if (ticket) attempts.push(["", ticket]);
+  if (jwt) ticketSet.forEach(function (t) { attempts.push([jwt, t]); });
+  ticketSet.forEach(function (t) { attempts.push(["", t]); });
   if (jwt) attempts.push([jwt, ""]);
-  if (!attempts.length) throw new Error("无票据无 JWT");
+  if (!attempts.length) throw new Error("无票据无 JWT（该号还没抓过票据）");
   var data = null, lastMsg = "";
   for (var a = 0; a < attempts.length; a++) {
     var body = {
@@ -266,11 +290,12 @@ async function mintSession(acc) {
     var r = await httpPost(postUrl, body, { "User-Agent": "leadeon/chinamobile/1.0" });
     log("sso post status=" + r.status + " body=" + String(r.body || "").slice(0, 200));
     var j = parseJsonSafe(r.body) || {};
-    if (j.code === "SUCCESS" && j.data) { data = j.data; break; }
+    if (j.code === "SUCCESS" && j.data) { data = j.data; if (attempts[a][1]) saveTicketFor(acc.phone, attempts[a][1]); break; }
     lastMsg = (j.code || "?") + " " + (j.msg || j.message || "");
   }
   if (!data) throw new Error("appTokenLogin 失败: " + lastMsg);
   if (data.jwt) saveJwt(acc.phone, data.jwt);
+  var ticket = savedTicketFor(acc.phone) || ticketSet[0] || "";
   var page = data.url || actUrl;
   var tok = null;
   var variants = [{ jwtToken: loadJwt(acc.phone) || "", token: "" }, { jwtToken: "", token: ticket }, { jwtToken: loadJwt(acc.phone) || "", token: ticket }];
@@ -393,7 +418,7 @@ async function runWithSession(session) {
 
 async function runCheckin(acc) {
   var hasJwt = !!loadJwt(acc.phone);
-  var hasTicket = !!(acc.ticket || getData("cmcc_app_token"));
+  var hasTicket = !!(acc.ticket || savedTicketFor(acc.phone) || getData("cmcc_app_token") || ticketPool().length);
   if (hasJwt || hasTicket) {
     var session = await mintSession(acc);
     return runWithSession(session);
