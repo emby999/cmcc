@@ -599,51 +599,63 @@ async function mintSession(acc) {
 }
 
 // ------------------------------------------------------------ 入口
+function coc7Ok(lines) {
+  if (!lines || !lines.length) return false;
+  var joined = lines.join(" ");
+  return joined.indexOf("拿不到 ext") === -1 && joined.indexOf("User-Token 获取失败") === -1;
+}
+
 async function main() {
   var arg = parseArgument();
   var sections = [];
   var allOk = true;
   var didWork = false;
+  var sessions = loadSessions();
+  var usedSessions = {};
   for (var i = 1; i <= 4; i++) {
     var phone = String(arg["phone" + i] || (i === 1 ? arg.phonenumber : "") || "").trim();
     if (!/^1\d{10}$/.test(phone)) continue;
+    didWork = true;
     var rawCk = String(arg["ck" + i] || "").trim();
     var acc = {
       phone: phone,
       ticket: (rawCk.indexOf("ticketID") !== -1 || rawCk.indexOf("JSESSIONID") !== -1) ? rawCk : savedTicketFor(phone),
       province: String(arg.province || "731"), city: String(arg.city || "0731")
     };
-    if (!loadJwt(phone) && !acc.ticket) {
-      didWork = true;
-      sections.push("👤 " + phoneTag(phone) + "\n❌ 该号未绑定票据：用这个号登录 App，打开一次签到页完成绑定");
-      continue;
+    var lines = null, lastFail = "";
+    // 先走本号票据/JWT 现换会话（与签到定版同一条路）
+    if (loadJwt(phone) || acc.ticket) {
+      try {
+        var session = await mintSession(acc);
+        var r = await runCoc7(session);
+        if (coc7Ok(r)) lines = r; else lastFail = r.join(" ");
+      } catch (e) { lastFail = (e.message || String(e)); }
     }
-    didWork = true;
-    try {
-      var session = await mintSession(acc);
-      var lines = await runCoc7(session);
-      lines.forEach(function (c) { sections.push("👤 " + phoneTag(phone) + "\n" + c.replace("[7日打卡] ", "")); });
-    } catch (e) {
+    // 换不动就用抓到的签到页会话逐个试（用过的会话不再重复用，按抓取顺序一一对应）
+    if (!lines) {
+      for (var s2 = 0; s2 < sessions.length && !lines; s2++) {
+        if (usedSessions[s2]) continue;
+        var sess = { sessionCookie: { name: sessions[s2].name, value: sessions[s2].value }, referer: BASE + "/qwhdhub/qwhdmark/" + ACTIVITY_ID + "?channelId=" + CHANNEL_ID };
+        try {
+          var r2 = await runCoc7(sess);
+          if (coc7Ok(r2)) { lines = r2; usedSessions[s2] = true; }
+          else lastFail = r2.join(" ");
+        } catch (e) { lastFail = (e.message || String(e)); }
+      }
+    }
+    if (lines) {
+      var tag = phoneTag(phone);
+      lines.forEach(function (c) { sections.push("👤 " + tag + "\n" + c.replace("[7日打卡] ", "")); });
+    } else {
       allOk = false;
-      sections.push("👤 " + phoneTag(phone) + "\n❌ " + (e.message || e));
+      sections.push("👤 " + phoneTag(phone) + "\n❌ " + (lastFail || "无可用凭证：先用这个号登录 App 打开一次签到页"));
     }
   }
   if (!didWork) {
-    var sessions = loadSessions();
-    if (!sessions.length) {
-      notify("7日打卡 ❌ 无凭证", "", "先在 BoxJS 填手机号并打开移动 App 首页抓一次票据。");
-      $done(); return;
-    }
-    for (var s = 0; s < sessions.length; s++) {
-      var sess = sessions[s];
-      var session2 = { sessionCookie: { name: sess.name, value: sess.value }, referer: BASE + "/qwhdhub/qwhdmark/" + ACTIVITY_ID + "?channelId=" + CHANNEL_ID };
-      try {
-        var lines2 = await runCoc7(session2);
-        lines2.forEach(function (c) { sections.push("👤 账号 " + (s + 1) + "\n" + c.replace("[7日打卡] ", "")); });
-      } catch (e) { allOk = false; sections.push("👤 账号 " + (s + 1) + "\n❌ " + (e.message || e)); }
-    }
+    notify("7日打卡 ❌ 未配置账号", "", "先在 BoxJS 填手机号，并逐号打开一次签到页抓会话。");
+    $done(); return;
   }
-  notify("7日打卡 " + (allOk ? "✅ 完成" : "❌ 失败"), "", sections.join("\n\n"));
+  notify("7日打卡 " + (allOk ? "✅ 完成" : "❌ 有失败"), "", sections.join("\n\n"));
   $done();
 }
 
