@@ -460,8 +460,13 @@ async function runCheckin(acc) {
   var hasJwt = !!loadJwt(acc.phone);
   var hasTicket = !!(acc.ticket || savedTicketFor(acc.phone));
   if (hasJwt || hasTicket) {
-    var session = await mintSession(acc);
-    return runWithSession(session);
+    try {
+      var session = await mintSession(acc);
+      return await runWithSession(session);
+    } catch (e) {
+      // 票据/JWT 换会话失败（如 APP登录状态已过期）：不直接报错，改走抓到的签到页会话
+      log("[" + phoneTag(acc.phone) + "] 换会话失败，改走会话兜底: " + (e.message || e));
+    }
   }
   var sessions = loadSessions();
   if (sessions.length) {
