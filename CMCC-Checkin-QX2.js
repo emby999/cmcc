@@ -95,12 +95,21 @@ function captureSessionCookie() {
 function captureTicket() {
   var headers = $request.headers || {};
   var cookie = headers["Cookie"] || headers["cookie"] || "";
-  if (!cookie || (cookie.indexOf("ticketID") === -1 && cookie.indexOf("JSESSIONID") === -1)) { $done({}); return; }
-  var old = getData("cmcc_app_token") || "";
-  if (old !== cookie) {
-    setData(cookie, "cmcc_app_token");
-    notify("✅ 移动原生票据已保存", "", "长效凭证已更新，签到将用它换 JWT 现换会话。");
-    log("ticket saved len=" + cookie.length);
+  if (!cookie) { $done({}); return; }
+  var names = cookie.split(";").map(function (p) { return p.split("=")[0].trim(); }).filter(Boolean);
+  var sig = names.join(",");
+  if (getData("cmcc_cookie_keys") !== sig) {
+    setData(sig, "cmcc_cookie_keys");
+    notify("原生请求 Cookie 字段", "", sig);
+    log("cookie keys: " + sig);
+  }
+  if (cookie.indexOf("JSESSIONID") !== -1) {
+    var old = getData("cmcc_app_token") || "";
+    if (old !== cookie) {
+      setData(cookie, "cmcc_app_token");
+      notify("✅ 移动原生票据已保存", "", "长效凭证已更新，签到将用它换 JWT 现换会话。");
+      log("ticket saved len=" + cookie.length);
+    }
   }
   $done({});
 }
