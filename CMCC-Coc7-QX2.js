@@ -93,7 +93,7 @@ async function runCoc7(session) {
   var loginHeaders = Object.assign({
     "accept": "application/json, text/plain, */*",
     "origin": COC_BASE,
-    "referer": COC_BASE + "/coc/web6/dailyLoginEvent/",
+    "referer": COC_BASE + "/coc/web6/dailyLoginEvent/index?pageId=2090341662452445184&channelId=P00000005743",
     "user-agent": USER_AGENT
   }, enc.headers);
   var loginResp = await httpPost(COC_BASE + "/coc/user/loginCheck", JSON.stringify(enc.body), loginHeaders);
@@ -102,7 +102,7 @@ async function runCoc7(session) {
   var h2 = {
     "accept": "application/json, text/plain, */*",
     "origin": COC_BASE,
-    "referer": COC_BASE + "/coc/web6/dailyLoginEvent/",
+    "referer": COC_BASE + "/coc/web6/dailyLoginEvent/index?pageId=2090341662452445184&channelId=P00000005743",
     "x-requested-with": "com.greenpoint.android.mc10086.activity",
     "user-agent": USER_AGENT,
     "cookie": "User-Token=" + tok
@@ -613,7 +613,11 @@ async function main() {
       ticket: (rawCk.indexOf("ticketID") !== -1 || rawCk.indexOf("JSESSIONID") !== -1) ? rawCk : savedTicketFor(phone),
       province: String(arg.province || "731"), city: String(arg.city || "0731")
     };
-    if (!loadJwt(phone) && !acc.ticket) continue;
+    if (!loadJwt(phone) && !acc.ticket) {
+      didWork = true;
+      sections.push("👤 " + phoneTag(phone) + "\n❌ 该号未绑定票据：用这个号登录 App，打开一次签到页完成绑定");
+      continue;
+    }
     didWork = true;
     try {
       var session = await mintSession(acc);
