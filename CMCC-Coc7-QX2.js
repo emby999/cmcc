@@ -1,4 +1,4 @@
-// 中国移动「7日打卡分百万」自动打卡（Quantumult X，独立脚本 v2）
+// 中国移动「7日打卡分百万」自动打卡（Quantumult X，独立脚本 v3（QX4 现换会话））
 // 与签到有礼是两个活动：本脚本只做 coc web6 的 7 日打卡，单独任务、单独通知。
 // 身份复用签到脚本抓到的会话 Cookie（$prefs 里的 cmcc_sessions_v2）：
 // 会话 -> getYDRZToken 现签 ext -> loginCheck（aurora 加密）换 User-Token -> 查打卡 -> templatePrize。
@@ -345,29 +345,174 @@ function cocEncrypt(obj) {
 
 
 
+
+// ---- QX4 现换会话（票据/JWT）----
+const SSO_LOGIN = BASE + "/qwhdsso/login";
+
+const BOXJS_APP_ID = "CMCC.checkin";
+
+function boxRaw() {
+  try {
+    var raw = $prefs.valueForKey("@boxjs." + BOXJS_APP_ID);
+    if (raw) { var o = JSON.parse(raw); if (o && typeof o === "object") return o; }
+  } catch (e) {}
+  return null;
+}
+
+function boxGet(key) {
+  var o = boxRaw();
+  if (o) {
+    if (o[key] != null && o[key] !== "") return o[key];
+    var pools = [o.datas, o.data, o.settings];
+    for (var i = 0; i < pools.length; i++) {
+      if (pools[i] && pools[i][key] != null && pools[i][key] !== "") return pools[i][key];
+    }
+  }
+  try { var v = $prefs.valueForKey(key); if (v != null && v !== "") return v; } catch (e) {}
+  return "";
+}
+
+function parseArgument() {
+  var obj = {};
+  ["phone1","phone2","phone3","phone4","ck1","ck2","ck3","ck4","province","city"].forEach(function (k) {
+    var v = boxGet(k);
+    if (v != null && v !== "") obj[k] = typeof v === "string" ? v : String(v);
+  });
+  return obj;
+}
+
+function phoneTag(p) { return p ? ("手机尾号 " + String(p).slice(-4)) : "未知账号"; }
+
+function jwtKey(phone) { return "cmcc_jwt_" + String(phone).slice(-4); }
+
+function loadJwt(phone) {
+  try {
+    var d = JSON.parse(getData(jwtKey(phone)) || "null");
+    if (d && d.phone === phone && d.jwt && (Date.now() - (d.saved_at || 0) < 30 * 86400 * 1000)) return d.jwt;
+  } catch (e) {}
+  return null;
+}
+
+function saveJwt(phone, jwt) {
+  if (!jwt) return;
+  try {
+    var old = JSON.parse(getData(jwtKey(phone)) || "{}");
+    var first = (old.phone === phone && old.first_seen) ? old.first_seen : Date.now();
+    setData(JSON.stringify({ jwt: jwt, phone: phone, first_seen: first, saved_at: Date.now() }), jwtKey(phone));
+  } catch (e) {}
+}
+
+function getSetCookie(headers) {
+  if (!headers) return [];
+  var v = headers["set-cookie"] || headers["Set-Cookie"] || headers["SET-COOKIE"] || "";
+  if (Array.isArray(v)) return v;
+  if (typeof v === "string" && v) return [v];
+  return [];
+}
+
+function extractSessionToken(headers) {
+  var cookies = getSetCookie(headers);
+  for (var i = 0; i < cookies.length; i++) {
+    var parts = String(cookies[i]).split(";");
+    for (var j = 0; j < parts.length; j++) {
+      var kv = parts[j].trim();
+      var eq = kv.indexOf("=");
+      if (eq > 0) {
+        var name = kv.slice(0, eq).trim();
+        var val = kv.slice(eq + 1).trim();
+        if (/SESSION_TOKEN$/i.test(name) && val) return { name: name, value: val };
+      }
+    }
+  }
+  var m = cookies.join(", ").match(/([A-Za-z0-9_]*SESSION_TOKEN)=([^;,\s]+)/i);
+  if (m) return { name: m[1], value: m[2] };
+  return null;
+}
+
+async function mintSession(acc) {
+  var actUrl = BASE + "/qwhdhub/qwhdmark/" + ACTIVITY_ID + "?channelId=" + CHANNEL_ID;
+  var loginResp = await httpGet(SSO_LOGIN + "?dlwmh=true&actUrl=" + encodeURIComponent(actUrl), { "User-Agent": USER_AGENT });
+  var m = /loginPath\s*=\s*'([^']+)'/.exec(loginResp.body || "");
+  if (!m) throw new Error("SSO 登录页未返回 sid");
+  var postUrl = BASE + "/qwhdsso" + m[1];
+  var jwt = loadJwt(acc.phone);
+  var ticket = acc.ticket || getData("cmcc_app_token") || "";
+  var attempts = [];
+  if (jwt && ticket) attempts.push([jwt, ticket]);
+  if (ticket) attempts.push(["", ticket]);
+  if (jwt) attempts.push([jwt, ""]);
+  if (!attempts.length) throw new Error("无票据无 JWT");
+  var data = null, lastMsg = "";
+  for (var a = 0; a < attempts.length; a++) {
+    var body = {
+      provinceCode: acc.province, cityCode: acc.city,
+      userCheckId: parseInt(acc.phone, 10).toString(16),
+      carrierOperator: "002", appVersionCode: "12.5.4",
+      took: 120 + Math.floor(Math.random() * 780),
+      jwtToken: attempts[a][0], token: attempts[a][1]
+    };
+    var r = await httpPost(postUrl, body, { "User-Agent": "leadeon/chinamobile/1.0" });
+    var j = parseJsonSafe(r.body) || {};
+    if (j.code === "SUCCESS" && j.data) { data = j.data; break; }
+    lastMsg = (j.code || "?") + " " + (j.msg || j.message || "");
+  }
+  if (!data) throw new Error("appTokenLogin 失败: " + lastMsg);
+  if (data.jwt) saveJwt(acc.phone, data.jwt);
+  var page = data.url || actUrl;
+  var pr = await httpGet(page, { "User-Agent": USER_AGENT, "Referer": BASE + "/" });
+  var tok = extractSessionToken(pr.headers);
+  if (!tok) {
+    var variants = [{ jwtToken: loadJwt(acc.phone) || "", token: "" }, { jwtToken: "", token: ticket }];
+    for (var v = 0; v < variants.length && !tok; v++) {
+      var vb = { provinceCode: acc.province, cityCode: acc.city, activityId: ACTIVITY_ID, appVersionCode: "12.5.4", userCheckId: "" };
+      vb.jwtToken = variants[v].jwtToken; vb.token = variants[v].token;
+      var vr = await httpPost(BASE + "/qwhdhub/user/appTokenLogin", vb, { "User-Agent": "leadeon/chinamobile/1.0", "Origin": BASE, "login-check": "1", "X-Requested-With": "com.greenpoint.android.mc10086.activity", "Referer": page });
+      tok = extractSessionToken(vr.headers);
+    }
+  }
+  if (!tok) throw new Error("未取得活动会话令牌");
+  return { sessionCookie: tok, referer: page };
+}
+
 // ------------------------------------------------------------ 入口
 async function main() {
-  var sessions = loadSessions();
-  if (!sessions.length) {
-    notify("7日打卡 ❌ 无会话", "", "先打开中国移动 App 进一次「签到有礼」页抓会话（与签到共用），再跑本任务。");
-    $done();
-    return;
-  }
+  var arg = parseArgument();
   var sections = [];
   var allOk = true;
-  for (var s = 0; s < sessions.length; s++) {
-    var sess = sessions[s];
-    var label = "账号 " + (s + 1);
-    var session = {
-      sessionCookie: { name: sess.name, value: sess.value },
-      referer: BASE + "/qwhdhub/qwhdmark/" + ACTIVITY_ID + "?channelId=" + CHANNEL_ID
+  var didWork = false;
+  for (var i = 1; i <= 4; i++) {
+    var phone = String(arg["phone" + i] || (i === 1 ? arg.phonenumber : "") || "").trim();
+    if (!/^1\d{10}$/.test(phone)) continue;
+    var rawCk = String(arg["ck" + i] || "").trim();
+    var acc = {
+      phone: phone,
+      ticket: (rawCk.indexOf("ticketID") !== -1 || rawCk.indexOf("JSESSIONID") !== -1) ? rawCk : "",
+      province: String(arg.province || "731"), city: String(arg.city || "0731")
     };
+    if (!loadJwt(phone) && !acc.ticket && !getData("cmcc_app_token")) continue;
+    didWork = true;
     try {
+      var session = await mintSession(acc);
       var lines = await runCoc7(session);
-      lines.forEach(function (c) { sections.push("👤 " + label + "\n" + c.replace("[7日打卡] ", "")); });
+      lines.forEach(function (c) { sections.push("👤 " + phoneTag(phone) + "\n" + c.replace("[7日打卡] ", "")); });
     } catch (e) {
       allOk = false;
-      sections.push("👤 " + label + "\n❌ 异常: " + (e.message || e));
+      sections.push("👤 " + phoneTag(phone) + "\n❌ " + (e.message || e));
+    }
+  }
+  if (!didWork) {
+    var sessions = loadSessions();
+    if (!sessions.length) {
+      notify("7日打卡 ❌ 无凭证", "", "先在 BoxJS 填手机号并打开移动 App 首页抓一次票据。");
+      $done(); return;
+    }
+    for (var s = 0; s < sessions.length; s++) {
+      var sess = sessions[s];
+      var session2 = { sessionCookie: { name: sess.name, value: sess.value }, referer: BASE + "/qwhdhub/qwhdmark/" + ACTIVITY_ID + "?channelId=" + CHANNEL_ID };
+      try {
+        var lines2 = await runCoc7(session2);
+        lines2.forEach(function (c) { sections.push("👤 账号 " + (s + 1) + "\n" + c.replace("[7日打卡] ", "")); });
+      } catch (e) { allOk = false; sections.push("👤 账号 " + (s + 1) + "\n❌ " + (e.message || e)); }
     }
   }
   notify("7日打卡 " + (allOk ? "✅ 完成" : "❌ 失败"), "", sections.join("\n\n"));
