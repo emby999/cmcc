@@ -269,9 +269,15 @@ function cleanTicket(t) {
 
 // 把抓到的票据自动写入 BoxJS 对应号的 ck 栏（ck1~ck4），任务直接读 BoxJS
 function boxIdxOf(phone) {
+  var tail = String(phone || "").slice(-4);
+  if (!tail) return 0;
   var arg = parseArgument();
-  for (var i = 1; i <= 4; i++) { if (String(arg["phone" + i] || "").trim() === phone) return i; }
-  return 0;
+  var found = 0, n = 0;
+  for (var i = 1; i <= 4; i++) {
+    var p = String(arg["phone" + i] || "").trim();
+    if (p && p.slice(-4) === tail) { found = i; n++; }
+  }
+  return n === 1 ? found : 0;
 }
 function writeBoxField(key, value) {
   if (!value) return false;
@@ -288,6 +294,7 @@ function writeBoxField(key, value) {
       done = true;
     } catch (e) {}
   });
+  try { if (setData(value, key)) done = true; } catch (e) {}
   return done;
 }
 function writeBoxSession(phone, cookieStr) {
@@ -298,24 +305,9 @@ function writeBoxSession(phone, cookieStr) {
 function writeBoxCk(phone, ticket) {
   ticket = cleanTicket(ticket) || ticket;
   if (!ticket) return false;
-  var arg = parseArgument();
-  var idx = 0;
-  for (var i = 1; i <= 4; i++) { if (String(arg["phone" + i] || "").trim() === phone) { idx = i; break; } }
+  var idx = boxIdxOf(phone);
   if (!idx) return false;
-  var key = "ck" + idx, done = false;
-  ["@boxjs." + BOXJS_APP_ID, "@boxjs.rl_" + BOXJS_APP_ID].forEach(function (sk) {
-    try {
-      var raw = getData(sk);
-      if (!raw) return;
-      var o = JSON.parse(raw);
-      if (!o || typeof o !== "object") return;
-      o[key] = ticket;
-      if (o.datas && typeof o.datas === "object") o.datas[key] = ticket;
-      setData(JSON.stringify(o), sk);
-      done = true;
-    } catch (e) {}
-  });
-  return done;
+  return writeBoxField("ck" + idx, ticket);
 }
 
 
