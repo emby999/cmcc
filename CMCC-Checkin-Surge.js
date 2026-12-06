@@ -215,9 +215,10 @@ function captureBindPhone() {
     if (ticket && Date.now() - at < 30 * 60 * 1000) {
       if (savedTicketFor(found) !== ticket) {
         saveTicketFor(found, ticket);
-        notify("✅ 票据已按号码绑定", phoneTag(found), "这个号的票据已存好。继续换下一个号登录、打开签到页，直到每个号都绑定。");
+        writeBoxCk(found, ticket);
+        notify("✅ 票据已按号码绑定", phoneTag(found), "这个号的票据已存好，并自动写入 BoxJS 对应号的 ck 栏。继续换下一个号登录、打开签到页，直到每个号都绑定。");
         log("ticket bound for " + phoneTag(found));
-      } else log("票据已绑定过 " + phoneTag(found));
+      } else { writeBoxCk(found, ticket); log("票据已绑定过 " + phoneTag(found)); }
     } else {
       log("识别到 " + phoneTag(found) + " 但无近期票据（先打开 App 首页停几秒再进签到页）");
     }
@@ -257,6 +258,46 @@ function ticketPool() {
 }
 function savedTicketFor(phone) { return getData("cmcc_ticket_" + String(phone).slice(-4)) || ""; }
 function saveTicketFor(phone, ticket) { if (ticket) setData(ticket, "cmcc_ticket_" + String(phone).slice(-4)); }
+// 洗票据：抓到的原生 Cookie 串混着 Set-Cookie 属性，只留三字段服务器才认
+function cleanTicket(t) {
+  if (!t) return "";
+  var keep = {};
+  String(t).split(/[;,]/).forEach(function (part) {
+    var i = part.indexOf("=");
+    if (i <= 0) return;
+    var k = part.slice(0, i).trim(), v = part.slice(i + 1).trim();
+    if (k === "JSESSIONID" || k === "UID" || k === "ticketID") keep[k] = v;
+  });
+  if (!keep.ticketID && !keep.JSESSIONID) return "";
+  var out = [];
+  ["JSESSIONID", "UID", "ticketID"].forEach(function (k) { if (keep[k]) out.push(k + "=" + keep[k]); });
+  return out.join("; ");
+}
+
+// 把抓到的票据自动写入 BoxJS 对应号的 ck 栏（ck1~ck4），任务直接读 BoxJS
+function writeBoxCk(phone, ticket) {
+  ticket = cleanTicket(ticket) || ticket;
+  if (!ticket) return false;
+  var arg = parseArgument();
+  var idx = 0;
+  for (var i = 1; i <= 4; i++) { if (String(arg["phone" + i] || "").trim() === phone) { idx = i; break; } }
+  if (!idx) return false;
+  var key = "ck" + idx, done = false;
+  ["@boxjs." + BOXJS_APP_ID, "@boxjs.rl_" + BOXJS_APP_ID].forEach(function (sk) {
+    try {
+      var raw = getData(sk);
+      if (!raw) return;
+      var o = JSON.parse(raw);
+      if (!o || typeof o !== "object") return;
+      o[key] = ticket;
+      if (o.datas && typeof o.datas === "object") o.datas[key] = ticket;
+      setData(JSON.stringify(o), sk);
+      done = true;
+    } catch (e) {}
+  });
+  return done;
+}
+
 
 function jwtKey(phone) { return "cmcc_jwt_" + String(phone).slice(-4); }
 function loadJwt(phone) {
@@ -333,7 +374,7 @@ async function mintSession(acc) {
   var postUrl = BASE + "/qwhdsso" + m[1];
   var jwt = loadJwt(acc.phone);
   var ticketSet = [];
-  function addTicket(t) { if (t && ticketSet.indexOf(t) === -1) ticketSet.push(t); }
+  function addTicket(t) { t = cleanTicket(t); if (t && ticketSet.indexOf(t) === -1) ticketSet.push(t); }
   addTicket(acc.ticket);
   addTicket(savedTicketFor(acc.phone));
   var attempts = [];
@@ -353,7 +394,7 @@ async function mintSession(acc) {
     var r = await httpPost(postUrl, body, { "User-Agent": "leadeon/chinamobile/1.0" });
     log("sso post status=" + r.status + " body=" + String(r.body || "").slice(0, 200));
     var j = parseJsonSafe(r.body) || {};
-    if (j.code === "SUCCESS" && j.data) { data = j.data; if (attempts[a][1]) saveTicketFor(acc.phone, attempts[a][1]); break; }
+    if (j.code === "SUCCESS" && j.data) { data = j.data; if (attempts[a][1]) { saveTicketFor(acc.phone, attempts[a][1]); writeBoxCk(acc.phone, attempts[a][1]); } break; }
     lastMsg = (j.code || "?") + " " + (j.msg || j.message || "");
   }
   if (!data) throw new Error("appTokenLogin 失败: " + lastMsg);
