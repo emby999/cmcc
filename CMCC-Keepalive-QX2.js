@@ -504,6 +504,7 @@ async function cronMain() {
   for (var j = 0; j < accounts.length; j++) {
     var acc = accounts[j];
     var tag = phoneTag(acc.phone);
+    try { writeBoxCk(acc.phone, savedTicketFor(acc.phone) || acc.ticket); } catch (e) {}
     try {
       if (mode === "keepalive") {
         var hadJwt = !!loadJwt(acc.phone);
