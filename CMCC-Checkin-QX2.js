@@ -145,7 +145,7 @@ async function exchangeSession(acc) {
   var jar = new Jar();
   var r1 = await httpGet(SSO_LOGIN + "?dlwmh=true&actUrl=" + encodeURIComponent(ACT_URL), { "User-Agent": USER_AGENT, "Accept-Language": "zh-CN,zh-Hans;q=0.9" }, jar);
   var m = /loginPath\s*=\s*'([^']+)'/.exec(r1.body || "");
-  if (!m) throw new Error("登录页未返回 sid，SSO 入口可能已变更");
+  if (!m) throw new Error("登录页未返回 sid（HTTP " + r1.status + "，SSO 入口可能已变更）");
   var loginUrl = BASE + "/qwhdsso" + m[1];
   var baseBody = {
     provinceCode: acc.province, cityCode: acc.city,
@@ -171,8 +171,8 @@ async function exchangeSession(acc) {
   var data = resp.data || {};
   if (data.jwt) saveJwt(acc.phone, data.jwt);
   if (!data.url) throw new Error("登录响应无活动页地址");
-  await httpGet(data.url, { "User-Agent": USER_AGENT }, jar);
-  if (!jar.sessionToken()) throw new Error("未取得活动会话令牌，会话兑换失败");
+  var r3 = await httpGet(data.url, { "User-Agent": USER_AGENT }, jar);
+  if (!jar.sessionToken()) throw new Error("未取得活动会话令牌（活动页 HTTP " + r3.status + "，会话兑换失败）");
   return { jar: jar, referer: data.url, viaJwt: viaJwt };
 }
 
