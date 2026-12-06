@@ -43,38 +43,51 @@ function topKeys(obj, depth) {
   }
   return keys;
 }
-function record(method, url, respObj) {
+function maskBody(b) {
+  try {
+    var t = String(b || "");
+    if (!t) return "";
+    t = t.replace(/\b1\d{10}\b/g, "[手机号]");
+    t = t.replace(/"token"\s*:\s*"[^"]*"/g, '"token":"[***]"');
+    t = t.replace(/token=[^&\s"]+/g, "token=[***]");
+    t = t.replace(/"jwtToken"\s*:\s*"[^"]*"/g, '"jwtToken":"[***]"');
+    return t.slice(0, 400);
+  } catch (e) { return ""; }
+}
+function record(method, url, respObj, reqBody) {
   var p = pathOf(url);
   var list = loadList();
   var hit = null;
   list.forEach(function (x) { if (x.path === p && x.method === method) hit = x; });
-  var entry = hit || { path: p, method: method, count: 0, code: "", keys: [] };
+  var entry = hit || { path: p, method: method, count: 0, code: "", keys: [], lastBody: "" };
   entry.count++;
   if (respObj) {
     entry.code = String(respObj.code != null ? respObj.code : (respObj.status != null ? respObj.status : ""));
     var dk = topKeys(respObj.data || respObj, 1);
     entry.keys = dk.slice(0, 20);
   }
+  var mb = maskBody(reqBody);
+  if (mb) entry.lastBody = mb;
   if (!hit) list.push(entry);
   while (list.length > 40) list.shift();
   saveList(list);
-  log(method + " " + p + " code=" + entry.code + " keys=" + entry.keys.join(","));
+  log(method + " " + p + " code=" + entry.code + " keys=" + entry.keys.join(",") + (mb ? " body=" + mb : ""));
 }
 
 if (typeof $response !== "undefined" && $response && typeof $request !== "undefined" && $request) {
   var body = $response.body || "";
   var obj = parseJsonSafe(body);
-  record("POST", $request.url, obj);
+  record(($request.method || "POST"), $request.url, obj, $request.body);
   $done({});
 } else if (typeof $request !== "undefined" && $request) {
-  record($request.method || "GET", $request.url, null);
+  record($request.method || "GET", $request.url, null, $request.body);
   $done({});
 } else {
   var list = loadList();
   if (!list.length) {
     notify("周三探针：暂无记录", "", "还没抓到接口：确认两条重写已加、MITM 有 wx.10086.cn，然后在 App 打开一次周三充值日页再跑本脚本。");
   } else {
-    var lines = list.map(function (x) { return x.method + " " + x.path + (x.code ? " [" + x.code + "]" : "") + " x" + x.count + (x.keys.length ? "\n  字段: " + x.keys.join(", ") : ""); });
+    var lines = list.map(function (x) { return x.method + " " + x.path + (x.code ? " [" + x.code + "]" : "") + " x" + x.count + (x.keys.length ? "\n  字段: " + x.keys.join(", ") : "") + (x.lastBody ? "\n  请求体: " + x.lastBody : ""); });
     notify("周三探针：接口清单（" + list.length + " 条）", "", lines.join("\n"));
   }
   $done();
