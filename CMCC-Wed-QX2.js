@@ -15,6 +15,7 @@
 const BASE = "https://wx.10086.cn";
 const SSO_LOGIN = BASE + "/qwhdsso/login";
 const WED_ACT_URL = "https://wx.10086.cn/hlwyxhdhub/act-wedrecharge/1024101716?pageId=1849008675699650560&channelId=P00000093619";
+const WED_ACT_URL_BARE = "https://wx.10086.cn/hlwyxhdhub/act-wedrecharge/1024101716"; // 用户实测入口（App 打开的活动页就是这个地址，带 SSO token，见 2026-12-07）
 const API_WED = BASE + "/hlwyxhdhub/api/wedrecharge";
 const USER_AGENT = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148/wkwebview leadeon/12.5.2/CMCCIT";
 const HTTP_TIMEOUT = 30;
@@ -168,12 +169,11 @@ function saveJwt(phone, jwt) {
 }
 
 // ---------- 换会话（移植自原项目 exchange_session，act_url 可传：本活动传 WED_ACT_URL） ----------
-async function exchangeSession(acc, actUrl) {
+async function exchangeOnce(acc, target) {
   var jar = new Jar();
-  var target = actUrl || WED_ACT_URL;
   var r1 = await httpGet(SSO_LOGIN + "?dlwmh=true&actUrl=" + encodeURIComponent(target), { "User-Agent": USER_AGENT, "Accept-Language": "zh-CN,zh-Hans;q=0.9" }, jar);
   var m = /loginPath\s*=\s*'([^']+)'/.exec(r1.body || "");
-  if (!m) throw new Error("登录页未返回 sid，SSO 入口可能已变更");
+  if (!m) throw new Error("登录页未返回 sid，SSO 入口可能已变更（HTTP " + r1.status + "）");
   var loginUrl = BASE + "/qwhdsso" + m[1];
   var baseBody = {
     provinceCode: acc.province, cityCode: acc.city,
@@ -199,9 +199,25 @@ async function exchangeSession(acc, actUrl) {
   var data = resp.data || {};
   if (data.jwt) saveJwt(acc.phone, data.jwt);
   if (!data.url) throw new Error("登录响应无活动页地址");
-  await httpGet(data.url, { "User-Agent": USER_AGENT }, jar);
-  if (!jar.sessionToken()) throw new Error("未取得活动会话令牌，会话兑换失败");
+  var r3 = await httpGet(data.url, { "User-Agent": USER_AGENT }, jar);
+  if (!jar.sessionToken()) throw new Error("未取得活动会话令牌（活动页 HTTP " + r3.status + "，会话兑换失败）");
   return { jar: jar, referer: data.url, viaJwt: viaJwt };
+}
+
+// ---------- 换会话（移植自原项目 exchange_session，act_url 可传：本活动传 WED_ACT_URL） ----------
+// 用户实测入口与原作者入口只差 pageId/channelId：先试原作者版，SSO 失败改试裸入口。
+async function exchangeSession(acc, actUrl) {
+  var targets = [actUrl || WED_ACT_URL, WED_ACT_URL_BARE];
+  var lastErr = null;
+  for (var i = 0; i < targets.length; i++) {
+    if (i > 0 && targets[i] === targets[0]) break;
+    try { return await exchangeOnce(acc, targets[i]); }
+    catch (e) {
+      lastErr = e;
+      log(tail(acc.phone) + " 换会话入口 " + targets[i] + " 失败: " + (e.message || e));
+    }
+  }
+  throw lastErr || new Error("换会话失败");
 }
 
 // ---------- 业务接口 ----------
