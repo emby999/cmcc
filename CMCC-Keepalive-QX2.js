@@ -197,10 +197,14 @@ function saveTicketFor(phone, ticket) { if (ticket) setData(ticket, "cmcc_ticket
 function writeBoxCk(phone, ticket) {
   ticket = cleanTicket(ticket) || ticket;
   if (!ticket) return false;
+  var tail = String(phone || "").slice(-4);
   var arg = parseArgument();
-  var idx = 0;
-  for (var i = 1; i <= 4; i++) { if (String(arg["phone" + i] || "").trim() === phone) { idx = i; break; } }
-  if (!idx) return false;
+  var idx = 0, n = 0;
+  for (var i = 1; i <= 4; i++) {
+    var pp = String(arg["phone" + i] || "").trim();
+    if (tail && pp && pp.slice(-4) === tail) { idx = i; n++; }
+  }
+  if (!idx || n !== 1) return false;
   var key = "ck" + idx, done = false;
   ["@boxjs." + BOXJS_APP_ID, "@boxjs.rl_" + BOXJS_APP_ID].forEach(function (sk) {
     try {
@@ -214,6 +218,7 @@ function writeBoxCk(phone, ticket) {
       done = true;
     } catch (e) {}
   });
+  try { if (setData(ticket, key)) done = true; } catch (e) {}
   return done;
 }
 
