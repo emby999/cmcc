@@ -69,6 +69,7 @@ function captureSessionCookie() {
     var headers = ($request && $request.headers) || {};
     var cookie = headers["Cookie"] || headers["cookie"] || headers["COOKIE"] || "";
     if (!cookie) { log("mark 请求无 Cookie 头"); return; }
+    try { setData(cookie, "cmcc_pending_cookie"); setData(String(Date.now()), "cmcc_pending_cookie_at"); } catch (e) {}
     var pairs = String(cookie).split(";");
     var found = null;
     for (var i = 0; i < pairs.length; i++) {
@@ -199,6 +200,17 @@ function captureBindPhone() {
     } else {
       log("识别到 " + phoneTag(found) + " 但无近期票据（先打开 App 首页停几秒再进签到页）");
     }
+    // 按号存整串 Cookie jar：号码是变量，嗅探到哪个号就存哪个号
+    try {
+      var pc = getData("cmcc_pending_cookie") || "";
+      var pcat = parseInt(getData("cmcc_pending_cookie_at") || "0", 10);
+      if (pc && Date.now() - pcat < 10 * 60 * 1000) {
+        var up = upsertAccount(found, pc);
+        var mt2 = /(?:^|;\s*)([A-Za-z0-9_]*SESSION_TOKEN)=([^;]+)/.exec(pc);
+        if (mt2) writeBoxSession(found, mt2[1] + "=" + mt2[2]);
+        if (up.changed) notify("✅ 已嗅探保存", phoneTag(found), "这个号的登录 Cookie 已按号存好（共 " + up.count + " 个号），任务将用它签到。");
+      }
+    } catch (e) { log("jar 绑定异常: " + (e.message || e)); }
     // 会话也按号绑：取刚抓到的最新会话（就是这个号这次打开签到页的会话），存到这个号名下并写 BoxJS sess 栏
     try {
       var slist = loadSessions();
@@ -311,6 +323,28 @@ function writeBoxCk(phone, ticket) {
 }
 
 
+
+// ---- 按号 Cookie jar（学官方余量脚本：号码是变量，抓到哪个号就存哪个号的整串 Cookie，任务按号取用） ----
+function loadAccountsV3() {
+  try { var a = JSON.parse(getData("cmcc_accounts_v3") || "[]"); if (Array.isArray(a)) return a.filter(function (x) { return x && x.phone && x.cookie; }); } catch (e) {}
+  return [];
+}
+function upsertAccount(phone, cookie) {
+  var list = loadAccountsV3();
+  var changed = false, hit = null;
+  list.forEach(function (x) { if (x.phone === phone) hit = x; });
+  if (hit) { if (hit.cookie !== cookie) { hit.cookie = cookie; changed = true; } hit.saved_at = Date.now(); }
+  else { list.push({ phone: phone, cookie: cookie, saved_at: Date.now() }); changed = true; }
+  while (list.length > 6) list.shift();
+  setData(JSON.stringify(list), "cmcc_accounts_v3");
+  return { count: list.length, changed: changed };
+}
+function accountCookie(phone) {
+  var l = loadAccountsV3();
+  for (var i = 0; i < l.length; i++) { if (l[i].phone === phone) return l[i].cookie; }
+  return "";
+}
+
 function jwtKey(phone) { return "cmcc_jwt_" + String(phone).slice(-4); }
 function loadJwt(phone) {
   try {
@@ -374,7 +408,7 @@ function apiHeaders(referer, sc) {
     "user-agent": USER_AGENT,
     "accept-language": "zh-CN,zh-Hans;q=0.9"
   };
-  if (sc) h["cookie"] = sc.name + "=" + sc.value;
+  if (sc) h["cookie"] = sc.raw ? sc.raw : (sc.name + "=" + sc.value);
   return h;
 }
 
@@ -434,6 +468,15 @@ async function mintSession(acc) {
 
 async function queryMarkstatus(session) {
   var r = await httpPost(API_MARK + "/mark31/markstatus", "{}", apiHeaders(session.referer, session.sessionCookie));
+  try {
+    var tok2 = extractSessionToken(r.headers);
+    if (tok2 && session.sessionCookie && session.sessionCookie.raw) {
+      var raw0 = session.sessionCookie.raw;
+      var re2 = new RegExp(tok2.name + "=[^;]*");
+      var nraw = re2.test(raw0) ? raw0.replace(re2, tok2.name + "=" + tok2.value) : (raw0 + "; " + tok2.name + "=" + tok2.value);
+      if (nraw !== raw0) { session.sessionCookie.raw = nraw; if (session.phone) upsertAccount(session.phone, nraw); }
+    }
+  } catch (e) {}
   var resp = parseJsonSafe(r.body) || {};
   if (resp.code !== "SUCCESS") throw new Error("markstatus 失败: " + (resp.code || "?") + " " + (resp.msg || ""));
   return resp.data || {};
@@ -535,6 +578,13 @@ async function runWithSession(session) {
 async function runCheckin(acc) {
   var hasJwt = !!loadJwt(acc.phone);
   var hasTicket = !!(acc.ticket || savedTicketFor(acc.phone));
+  var jarErr = "";
+  var jar0 = accountCookie(acc.phone);
+  if (jar0) {
+    try {
+      return await runWithSession({ sessionCookie: { raw: jar0 }, referer: BASE + "/qwhdhub/qwhdmark/" + ACTIVITY_ID + "?channelId=" + CHANNEL_ID, phone: acc.phone });
+    } catch (e) { jarErr = (e.message || String(e)); log("[" + phoneTag(acc.phone) + "] 本号 Cookie 失效，改走换会话: " + jarErr); }
+  }
   var mintErr = "";
   if (hasJwt || hasTicket) {
     try {
@@ -546,6 +596,7 @@ async function runCheckin(acc) {
       log("[" + phoneTag(acc.phone) + "] 换会话失败，改走会话兜底: " + mintErr);
     }
   }
+  var preErr = (jarErr ? "本号Cookie失败[" + jarErr + "]；" : "") + (mintErr ? "换会话失败[" + mintErr + "]；" : "");
   var bs = null;
   try { bs = JSON.parse(getData("cmcc_session_" + acc.phone.slice(-4)) || "null"); } catch (e) {}
   if ((!bs || !bs.value) && acc.sessionStr) {
@@ -557,7 +608,7 @@ async function runCheckin(acc) {
       return await runWithSession({ sessionCookie: { name: bs.name, value: bs.value }, referer: BASE + "/qwhdhub/qwhdmark/" + ACTIVITY_ID + "?channelId=" + CHANNEL_ID });
     } catch (e) {
       var be = (e.message || String(e));
-      throw new Error((mintErr ? "换会话失败[" + mintErr + "]；" : "") + "本号会话失败[" + be + "]（会话只有 30 分钟，过期重开签到页）");
+      throw new Error(preErr + "本号会话失败[" + be + "]（会话只有 30 分钟，过期重开签到页）");
     }
   }
   var sessions = loadSessions();
@@ -569,9 +620,9 @@ async function runCheckin(acc) {
       } catch (e) { lastErr = e; }
     }
     var se = lastErr ? (lastErr.message || String(lastErr)) : "抓到的会话已失效";
-    throw new Error((mintErr ? "换会话失败[" + mintErr + "]；" : "") + "会话兜底失败[" + se + "]");
+    throw new Error(preErr + "会话兜底失败[" + se + "]");
   }
-  if (mintErr) throw new Error("换会话失败[" + mintErr + "]；且无抓到的会话可兜底");
+  if (preErr) throw new Error(preErr + "且无抓到的会话可兜底");
   throw new Error("无可用凭证：先打开移动 App 首页停留几秒抓票据（或把票据粘到 BoxJS 的 ck 里）");
 }
 
