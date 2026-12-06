@@ -261,6 +261,21 @@ function apiHeaders(referer, sc) {
   return h;
 }
 
+function cleanTicket(t) {
+  if (!t) return "";
+  var keep = {};
+  String(t).split(/[;,]/).forEach(function (part) {
+    var i = part.indexOf("=");
+    if (i <= 0) return;
+    var k = part.slice(0, i).trim(), v = part.slice(i + 1).trim();
+    if (k === "JSESSIONID" || k === "UID" || k === "ticketID") keep[k] = v;
+  });
+  if (!keep.ticketID && !keep.JSESSIONID) return "";
+  var out = [];
+  ["JSESSIONID", "UID", "ticketID"].forEach(function (k) { if (keep[k]) out.push(k + "=" + keep[k]); });
+  return out.join("; ");
+}
+
 async function mintSession(acc) {
   var actUrl = BASE + "/qwhdhub/qwhdmark/" + ACTIVITY_ID + "?channelId=" + CHANNEL_ID;
   var loginResp = await httpGet(SSO_LOGIN + "?dlwmh=true&actUrl=" + encodeURIComponent(actUrl), { "User-Agent": USER_AGENT });
@@ -269,7 +284,7 @@ async function mintSession(acc) {
   var postUrl = BASE + "/qwhdsso" + m[1];
   var jwt = loadJwt(acc.phone);
   var ticketSet = [];
-  function addTicket(t) { if (t && ticketSet.indexOf(t) === -1) ticketSet.push(t); }
+  function addTicket(t) { t = cleanTicket(t); if (t && ticketSet.indexOf(t) === -1) ticketSet.push(t); }
   addTicket(acc.ticket);
   addTicket(savedTicketFor(acc.phone));
   var gAt = parseInt(getData("cmcc_app_token_at") || "0", 10);
