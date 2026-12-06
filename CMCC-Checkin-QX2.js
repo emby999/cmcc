@@ -65,7 +65,7 @@ function httpGet(url, headers, jar) {
   });
 }
 function httpPost(url, body, headers, jar) {
-  var h = Object.assign({ "Content-Type": "application/json;charset=UTF-8" }, headers || {});
+  var h = Object.assign({ "Content-Type": "application/json" }, headers || {});
   if (jar && jar.header()) h["Cookie"] = jar.header();
   return $task.fetch({ url: url, method: "POST", headers: h, body: (typeof body === "string" ? body : JSON.stringify(body || {})), timeout: HTTP_TIMEOUT }).then(function (resp) {
     if (jar) jar.absorb(resp.headers || {});
@@ -161,14 +161,14 @@ async function exchangeSession(acc) {
   var resp = null;
   var cached = loadJwt(acc.phone);
   if (cached) {
-    var rj = await httpPost(loginUrl, Object.assign({}, baseBody, { jwtToken: cached.jwt, token: "" }), { "User-Agent": USER_AGENT }, jar);
+    var rj = await httpPost(loginUrl, Object.assign({}, baseBody, { jwtToken: cached.jwt, token: "" }), { "User-Agent": USER_AGENT, "Accept-Language": "zh-CN,zh-Hans;q=0.9" }, jar);
     var cj = parseJsonSafe(rj.body) || {};
     if (cj.code === "SUCCESS") { resp = cj; log(tail(acc.phone) + " JWT 续期成功"); }
     else log(tail(acc.phone) + " JWT 续期失败(" + (cj.msg || cj.code) + ")，回落 appTokenLogin 引导");
   }
   if (!resp) {
     if (!acc.ticket) throw new Error("无缓存 JWT 且未抓到票据（请在 App 打开一次签到页）");
-    var rt = await httpPost(loginUrl, Object.assign({}, baseBody, { jwtToken: null, token: acc.ticket }), { "User-Agent": USER_AGENT }, jar);
+    var rt = await httpPost(loginUrl, Object.assign({}, baseBody, { jwtToken: null, token: acc.ticket }), { "User-Agent": USER_AGENT, "Accept-Language": "zh-CN,zh-Hans;q=0.9" }, jar);
     var ct = parseJsonSafe(rt.body) || {};
     if (ct.code !== "SUCCESS") throw new Error("appTokenLogin 失败: " + (ct.code || "") + " " + (ct.msg || "") + " —— 通常是 app_token 过期，请重新抓包更新凭证");
     resp = ct;
@@ -177,7 +177,7 @@ async function exchangeSession(acc) {
   if (data.jwt) saveJwt(acc.phone, data.jwt);
   if (!data.url) throw new Error("登录响应无活动页地址");
   if (String(data.url).indexOf("https://wx.10086.cn/") !== 0) throw new Error("登录响应活动页地址不在白名单");
-  await httpGet(data.url, { "User-Agent": USER_AGENT }, jar);
+  await httpGet(data.url, { "User-Agent": USER_AGENT, "Accept-Language": "zh-CN,zh-Hans;q=0.9" }, jar);
   if (!jar.sessionToken()) throw new Error("未取得活动会话令牌，会话兑换失败");
   return { jar: jar, referer: data.url };
 }
@@ -191,6 +191,7 @@ function apiHeaders(referer, jar) {
     "login-check": "1",
     "x-requested-with": "XMLHttpRequest",
     "User-Agent": USER_AGENT,
+    "Accept-Language": "zh-CN,zh-Hans;q=0.9",
     "Cookie": jar.header()
   };
 }
