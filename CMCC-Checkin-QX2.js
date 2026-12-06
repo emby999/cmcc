@@ -56,7 +56,7 @@ function boxGet(key) {
 }
 function parseArgument() {
   var obj = {};
-  ["phone1","phone2","phone3","phone4","ck1","ck2","ck3","ck4","province","city"].forEach(function (k) {
+  ["phone1","phone2","phone3","phone4","ck1","ck2","ck3","ck4","sess1","sess2","sess3","sess4","province","city"].forEach(function (k) {
     var v = boxGet(k);
     if (v != null && v !== "") obj[k] = typeof v === "string" ? v : String(v);
   });
@@ -199,6 +199,22 @@ function captureBindPhone() {
     } else {
       log("识别到 " + phoneTag(found) + " 但无近期票据（先打开 App 首页停几秒再进签到页）");
     }
+    // 会话也按号绑：取刚抓到的最新会话（就是这个号这次打开签到页的会话），存到这个号名下并写 BoxJS sess 栏
+    try {
+      var slist = loadSessions();
+      var fresh = null;
+      for (var si = 0; si < slist.length; si++) { if (!fresh || (slist[si].saved_at || 0) > (fresh.saved_at || 0)) fresh = slist[si]; }
+      if (fresh && Date.now() - (fresh.saved_at || 0) < 10 * 60 * 1000) {
+        var skey = "cmcc_session_" + found.slice(-4);
+        var oldRec = null;
+        try { oldRec = JSON.parse(getData(skey) || "null"); } catch (e) {}
+        if (!oldRec || oldRec.value !== fresh.value) {
+          setData(JSON.stringify({ name: fresh.name, value: fresh.value, saved_at: Date.now() }), skey);
+          writeBoxSession(found, fresh.name + "=" + fresh.value);
+          log("会话已按号绑定 " + phoneTag(found));
+        }
+      }
+    } catch (e) { log("会话绑定异常: " + (e.message || e)); }
   } catch (e) { log("绑定异常: " + (e.message || e)); }
   $done({});
 }
@@ -252,6 +268,33 @@ function cleanTicket(t) {
 }
 
 // 把抓到的票据自动写入 BoxJS 对应号的 ck 栏（ck1~ck4），任务直接读 BoxJS
+function boxIdxOf(phone) {
+  var arg = parseArgument();
+  for (var i = 1; i <= 4; i++) { if (String(arg["phone" + i] || "").trim() === phone) return i; }
+  return 0;
+}
+function writeBoxField(key, value) {
+  if (!value) return false;
+  var done = false;
+  ["@boxjs." + BOXJS_APP_ID, "@boxjs.rl_" + BOXJS_APP_ID].forEach(function (sk) {
+    try {
+      var raw = getData(sk);
+      if (!raw) return;
+      var o = JSON.parse(raw);
+      if (!o || typeof o !== "object") return;
+      o[key] = value;
+      if (o.datas && typeof o.datas === "object") o.datas[key] = value;
+      setData(JSON.stringify(o), sk);
+      done = true;
+    } catch (e) {}
+  });
+  return done;
+}
+function writeBoxSession(phone, cookieStr) {
+  var idx = boxIdxOf(phone);
+  if (!idx || !cookieStr) return false;
+  return writeBoxField("sess" + idx, cookieStr);
+}
 function writeBoxCk(phone, ticket) {
   ticket = cleanTicket(ticket) || ticket;
   if (!ticket) return false;
@@ -511,6 +554,20 @@ async function runCheckin(acc) {
       log("[" + phoneTag(acc.phone) + "] 换会话失败，改走会话兜底: " + mintErr);
     }
   }
+  var bs = null;
+  try { bs = JSON.parse(getData("cmcc_session_" + acc.phone.slice(-4)) || "null"); } catch (e) {}
+  if ((!bs || !bs.value) && acc.sessionStr) {
+    var eqi = String(acc.sessionStr).indexOf("=");
+    if (eqi > 0) bs = { name: String(acc.sessionStr).slice(0, eqi).trim(), value: String(acc.sessionStr).slice(eqi + 1).trim(), saved_at: 0 };
+  }
+  if (bs && bs.name && bs.value) {
+    try {
+      return await runWithSession({ sessionCookie: { name: bs.name, value: bs.value }, referer: BASE + "/qwhdhub/qwhdmark/" + ACTIVITY_ID + "?channelId=" + CHANNEL_ID });
+    } catch (e) {
+      var be = (e.message || String(e));
+      throw new Error((mintErr ? "换会话失败[" + mintErr + "]；" : "") + "本号会话失败[" + be + "]（会话只有 30 分钟，过期重开签到页）");
+    }
+  }
   var sessions = loadSessions();
   if (sessions.length) {
     var lastErr = null;
@@ -545,7 +602,7 @@ async function cronMain() {
     var rawCk = String(arg["ck" + i] || "").trim();
     var ticket = (rawCk.indexOf("ticketID") !== -1 || rawCk.indexOf("JSESSIONID") !== -1) ? rawCk : savedTicketFor(phone);
     accounts.push({
-      phone: phone, ticket: ticket,
+      phone: phone, ticket: ticket, sessionStr: String(arg["sess" + i] || "").trim(),
       province: String((rec && rec.province) || arg.province || "731"),
       city: String((rec && rec.city) || arg.city || "0731")
     });
