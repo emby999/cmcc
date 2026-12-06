@@ -216,6 +216,30 @@ function ticketPool() {
 }
 function savedTicketFor(phone) { return getData("cmcc_ticket_" + String(phone).slice(-4)) || ""; }
 function saveTicketFor(phone, ticket) { if (ticket) setData(ticket, "cmcc_ticket_" + String(phone).slice(-4)); }
+// 把抓到的票据自动写入 BoxJS 对应号的 ck 栏（ck1~ck4），任务直接读 BoxJS
+function writeBoxCk(phone, ticket) {
+  ticket = cleanTicket(ticket) || ticket;
+  if (!ticket) return false;
+  var arg = parseArgument();
+  var idx = 0;
+  for (var i = 1; i <= 4; i++) { if (String(arg["phone" + i] || "").trim() === phone) { idx = i; break; } }
+  if (!idx) return false;
+  var key = "ck" + idx, done = false;
+  ["@boxjs." + BOXJS_APP_ID, "@boxjs.rl_" + BOXJS_APP_ID].forEach(function (sk) {
+    try {
+      var raw = getData(sk);
+      if (!raw) return;
+      var o = JSON.parse(raw);
+      if (!o || typeof o !== "object") return;
+      o[key] = ticket;
+      if (o.datas && typeof o.datas === "object") o.datas[key] = ticket;
+      setData(JSON.stringify(o), sk);
+      done = true;
+    } catch (e) {}
+  });
+  return done;
+}
+
 
 function jwtKey(phone) { return "cmcc_jwt_" + String(phone).slice(-4); }
 function loadJwt(phone) {
@@ -329,7 +353,7 @@ async function mintSession(acc) {
     var r = await httpPost(postUrl, body, { "User-Agent": "leadeon/chinamobile/1.0" });
     log("sso post status=" + r.status + " body=" + String(r.body || "").slice(0, 200));
     var j = parseJsonSafe(r.body) || {};
-    if (j.code === "SUCCESS" && j.data) { data = j.data; if (attempts[a][1]) saveTicketFor(acc.phone, attempts[a][1]); break; }
+    if (j.code === "SUCCESS" && j.data) { data = j.data; if (attempts[a][1]) { saveTicketFor(acc.phone, attempts[a][1]); writeBoxCk(acc.phone, attempts[a][1]); } break; }
     lastMsg = (j.code || "?") + " " + (j.msg || j.message || "");
   }
   if (!data) throw new Error("appTokenLogin 失败: " + lastMsg);
