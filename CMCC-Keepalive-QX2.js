@@ -15,7 +15,7 @@ const SSO_LOGIN = BASE + "/qwhdsso/login";
 const API_MARK = BASE + "/qwhdhub/api/mark";
 const USER_AGENT = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148/wkwebview leadeon/12.5.2/CMCCIT";
 const ACTIVITY_ID = "1021122301";
-const CHANNEL_ID = "P00000109876";
+const CHANNEL_ID = "P00000057578";
 const HTTP_TIMEOUT = 30;
 const SCRIPT_MODE = "keepalive"; // QX4 保活：现换会话验凭证
 
