@@ -1,0 +1,13 @@
+#!name=中国移动签到（Surge）
+#!desc=签到有礼 + 保活换 JWT + 7 日打卡/天天夺宝。逻辑与 QX 版相同，但两边存储不互通：Surge 里要重新抓票据、在 Surge 的 BoxJS 里重新填手机号。QX 那套不受影响。
+#!system=ios
+
+[Script]
+移动-抓取 = type=http-request, pattern=^https:\/\/(wx\.10086\.cn\/qwhdhub\/api\/mark\/|client\.app\.coc\.10086\.cn\/), script-path=https://raw.githubusercontent.com/emby999/cmcc/main/CMCC-Checkin-Surge.js, requires-body=false
+移动-绑定 = type=http-response, pattern=^https:\/\/wx\.10086\.cn\/qwhdhub\/api\/mark\/mark31\/markstatus, script-path=https://raw.githubusercontent.com/emby999/cmcc/main/CMCC-Checkin-Surge.js, requires-body=true
+移动-签到 = type=cron, cronexp="0 9 * * *", script-path=https://raw.githubusercontent.com/emby999/cmcc/main/CMCC-Checkin-Surge.js, wake-system=true
+移动-保活 = type=cron, cronexp="0 * * * *", script-path=https://raw.githubusercontent.com/emby999/cmcc/main/CMCC-Keepalive-Surge.js, wake-system=true
+移动-7日打卡 = type=cron, cronexp="10 9 * * *", script-path=https://raw.githubusercontent.com/emby999/cmcc/main/CMCC-Coc7-Surge.js, wake-system=true
+
+[MITM]
+hostname = %APPEND% wx.10086.cn, client.app.coc.10086.cn, dev.coc.10086.cn
