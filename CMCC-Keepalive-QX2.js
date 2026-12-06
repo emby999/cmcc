@@ -272,6 +272,8 @@ async function mintSession(acc) {
   function addTicket(t) { if (t && ticketSet.indexOf(t) === -1) ticketSet.push(t); }
   addTicket(acc.ticket);
   addTicket(savedTicketFor(acc.phone));
+  var gAt = parseInt(getData("cmcc_app_token_at") || "0", 10);
+  if (gAt && Date.now() - gAt < 30 * 60 * 1000) addTicket(getData("cmcc_app_token"));
   var attempts = [];
   if (jwt) ticketSet.forEach(function (t) { attempts.push([jwt, t]); });
   ticketSet.forEach(function (t) { attempts.push(["", t]); });
@@ -465,9 +467,11 @@ async function cronMain() {
     var tag = phoneTag(acc.phone);
     try {
       if (mode === "keepalive") {
+        var hadJwt = !!loadJwt(acc.phone);
         var ks = await mintSession(acc);
         await queryMarkstatus(ks);
-        sections.push("👤 " + tag + "\n保活成功（凭证有效）");
+        if (!hadJwt && loadJwt(acc.phone)) sections.push("👤 " + tag + "\n✅ 已换到 30 天 JWT，之后签到/打卡全自动");
+        else sections.push("👤 " + tag + "\n保活成功（凭证有效）");
       } else {
         var res = await runCheckin(acc);
         if (!res.ok) allOk = false;
