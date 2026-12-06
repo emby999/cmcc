@@ -165,7 +165,7 @@ async function exchangeSession(acc) {
     if (!acc.ticket) throw new Error("无缓存 JWT 且未抓到票据（请在 App 打开一次签到页）");
     var rt = await httpPost(loginUrl, Object.assign({}, baseBody, { jwtToken: null, token: acc.ticket }), { "User-Agent": USER_AGENT }, jar);
     var ct = parseJsonSafe(rt.body) || {};
-    if (ct.code !== "SUCCESS") throw new Error("appTokenLogin 失败: " + (ct.msg || ct.code || "未知"));
+    if (ct.code !== "SUCCESS") throw new Error("appTokenLogin 失败: " + (ct.msg || ct.code || "未知") + "（省市 " + acc.province + "/" + acc.city + "，票据" + (acc.ticket ? "已抓" : "未抓") + "，JWT" + (cached ? "已缓存" : "无") + "）");
     resp = ct;
   }
   var data = resp.data || {};
