@@ -1,16 +1,16 @@
-// 中国移动话费余额查询（Quantumult X）— 2026-12-07 按 yupaiLy/cmcc-auto-checkin 的 cmcc_fee.py 移植
+// 中国移动话费余额查询（Quantumult X）— 2026-12-07 按 yupaiLy/cmcc-auto-checkin 的 cmcc_fee.py 全新移植
 // 用途：查询 BoxJS 里各号的话费余额（realBalanceFee）与实时话费（realFee），汇总成一条通知。
 // 通道与原版一致（touch.10086.cn 充值页 H5）：手机号经 AES-128-CBC（key=iv="043AOQGK6ykklyZA"）
 //   加密并双层 base64 后拼进 URL 路径与 payphoneno 头；响应 data.outParam 双层 base64 解码后 AES 解密得 JSON。
 // 凭证来源（原版结论：该会话由 App 原生签发，纯 HTTP 无法自助建立，只能抓）：
 //   在 App 打开一次「充值页」，下方抓取钩子会把 touch.10086.cn 请求 Cookie 里的 jsessionid-cmcc
-//   存到 $prefs 键 cmcc_fee_session（带时间戳）。会话绑定抓取时登录的账号，任务时逐个号码试查，
-//   查通哪个报哪个；接口报 500003 = 会话失效，重新在 App 打开一次充值页即可。
+//   存到 $prefs 键 cmcc_fee_session。每次抓到都弹通知（即使会话值没变），以便确认抓取已命中。
+//   会话绑定抓取时登录的账号，任务时逐个号码试查，查通哪个报哪个；
+//   接口报 500003 = 会话失效，重新在 App 打开一次充值页即可。
 // QX 抓取行（rewrite_local，需把 touch.10086.cn 加入 MITM 主机名）：
 //   ^https:\/\/touch\.10086\.cn\/ url script-request-header https://raw.githubusercontent.com/emby999/cmcc/main/CMCC-Fee-QX2.js
-// QX 任务行（task_local）：
+// QX 任务行（task_local，每天 10:00）：
 //   0 10 * * * https://raw.githubusercontent.com/emby999/cmcc/main/CMCC-Fee-QX2.js, tag=移动话费查询, enabled=true
-// 号码/省份：BoxJS 订阅（CMCC.checkin）的 phone1~phone4；provcode 用各号抓到的 provinceCode，缺省 731（湖南）。
 
 const FEE_BASE = "https://touch.10086.cn";
 const USER_AGENT = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148/wkwebview leadeon/12.5.2/CMCCIT";
@@ -24,43 +24,8 @@ function parseJsonSafe(t) { try { return JSON.parse(t); } catch (e) { return nul
 function phoneTag(p) { return p ? ("手机尾号 " + String(p).slice(-4)) : "未知账号"; }
 function tail(p) { return String(p).slice(-4); }
 
-// ---------- Cookie 罐（与签到版一致，备用） ----------
-function Jar() { this.map = {}; }
-Jar.prototype.absorb = function (headers) {
-  try {
-    var sc = headers && (headers["Set-Cookie"] || headers["set-cookie"] || headers["SET-COOKIE"]);
-    if (!sc) return;
-    var str = Array.isArray(sc) ? sc.join("\n") : String(sc);
-    var parts = str.split(/\n|,(?=\s*[A-Za-z0-9_\-\.]+=)/);
-    for (var i = 0; i < parts.length; i++) {
-      var m = /^\s*([A-Za-z0-9_\-\.]+)=([^;]*)/.exec(parts[i]);
-      if (m) this.map[m[1]] = m[2];
-    }
-  } catch (e) {}
-};
-Jar.prototype.header = function () {
-  var ks = Object.keys(this.map);
-  var self = this;
-  return ks.map(function (k) { return k + "=" + self.map[k]; }).join("; ");
-};
-Jar.prototype.sessionToken = function () {
-  for (var k in this.map) { if (/SESSION_TOKEN$/i.test(k)) return { name: k, value: this.map[k] }; }
-  return null;
-};
-
-function httpGet(url, headers, jar) {
-  var h = Object.assign({}, headers || {});
-  if (jar && jar.header()) h["Cookie"] = jar.header();
-  return $task.fetch({ url: url, method: "GET", headers: h, timeout: HTTP_TIMEOUT }).then(function (resp) {
-    if (jar) jar.absorb(resp.headers || {});
-    return { status: resp.statusCode, headers: resp.headers || {}, body: resp.body };
-  });
-}
-function httpPost(url, body, headers, jar) {
-  var h = Object.assign({ "Content-Type": "application/json;charset=UTF-8" }, headers || {});
-  if (jar && jar.header()) h["Cookie"] = jar.header();
-  return $task.fetch({ url: url, method: "POST", headers: h, body: (typeof body === "string" ? body : JSON.stringify(body || {})), timeout: HTTP_TIMEOUT }).then(function (resp) {
-    if (jar) jar.absorb(resp.headers || {});
+function httpGet(url, headers) {
+  return $task.fetch({ url: url, method: "GET", headers: headers || {}, timeout: HTTP_TIMEOUT }).then(function (resp) {
     return { status: resp.statusCode, headers: resp.headers || {}, body: resp.body };
   });
 }
@@ -283,32 +248,6 @@ function aesDec(nestedB64) { // 双层 base64 -> AES 解密 -> JSON
 }
 // ==== AES-END ====
 
-// ---------- 话费会话抓取（touch.10086.cn 请求头里的 jsessionid-cmcc） ----------
-function captureFeeSession() {
-  try {
-    var h = ($request && $request.headers) || {};
-    var cookie = h["Cookie"] || h["cookie"] || h["COOKIE"] || "";
-    var m = /(?:^|;\s*)jsessionid-cmcc=([^;]+)/.exec(String(cookie));
-    if (m) {
-      var val = m[1].trim();
-      var old = parseJsonSafe(getData("cmcc_fee_session") || "") || {};
-      setData(JSON.stringify({ value: val, at: Date.now() }), "cmcc_fee_session");
-      if (old.value !== val) {
-        log("话费会话 jsessionid-cmcc 已保存");
-        notify("✅ 话费查询会话已保存", "", "jsessionid-cmcc 已抓到，可运行话费查询任务；失效后重新在 App 打开一次充值页即可。");
-      }
-    }
-  } catch (e) { log("话费会话抓取异常: " + (e.message || e)); }
-  $done({});
-}
-function loadFeeSession() {
-  var raw = getData("cmcc_fee_session");
-  if (!raw) return "";
-  var o = parseJsonSafe(raw);
-  if (o && o.value) return String(o.value);
-  return String(raw);
-}
-
 // ---------- 话费查询（移植自原版 query_fee） ----------
 function t16() { // 页面 time 参数：年月日不补零 + 时分秒补零 + 毫秒 3 位
   var d = new Date();
@@ -327,14 +266,37 @@ async function queryFee(acc, sessionValue) {
     "accept": "*/*",
     "Cookie": "jsessionid-cmcc=" + sessionValue
   };
-  var r = await httpGet(url, headers, null);
+  var r = await httpGet(url, headers);
   var body = parseJsonSafe(r.body);
   if (!body) throw new Error("接口响应非 JSON（HTTP " + r.status + "）");
   if (body.retCode !== "000000") {
-    if (body.retCode === "500003") throw new Error("会话失效，请在 App 打开一次充值页");
-    throw new Error("接口返回 " + body.retCode + ": " + (body.retMsg || ""));
+    throw new Error("接口返回 " + body.retCode + ": " + (body.retMsg || "") + (body.retCode === "500003" ? "（会话失效，请重新抓 jsessionid-cmcc）" : ""));
   }
   return aesDec(body.data.outParam);
+}
+function loadFeeSession() {
+  var raw = getData("cmcc_fee_session");
+  if (!raw) return "";
+  var o = parseJsonSafe(raw);
+  if (o && o.value) return String(o.value);
+  return String(raw);
+}
+
+// ---------- 话费会话抓取（touch.10086.cn 请求头里的 jsessionid-cmcc） ----------
+function captureFeeSession() {
+  try {
+    var h = ($request && $request.headers) || {};
+    var cookie = h["Cookie"] || h["cookie"] || h["COOKIE"] || "";
+    var m = /(?:^|;\s*)jsessionid-cmcc=([^;]+)/.exec(String(cookie));
+    if (m) {
+      var val = m[1].trim();
+      setData(JSON.stringify({ value: val, at: Date.now() }), "cmcc_fee_session");
+      log("话费会话 jsessionid-cmcc 已保存");
+      // 每次抓到都通知（即使会话值没变），以便确认抓取已命中
+      notify("✅ 话费查询会话已保存", "", "jsessionid-cmcc 已抓到，可运行话费查询任务；失效后重新在 App 打开一次充值页即可。");
+    }
+  } catch (e) { log("话费会话抓取异常: " + (e.message || e)); }
+  $done({});
 }
 
 // ---------- 任务主流程：逐个号试查，汇总一条通知 ----------
