@@ -70,6 +70,15 @@ function captureSessionCookie() {
     var cookie = headers["Cookie"] || headers["cookie"] || headers["COOKIE"] || "";
     if (!cookie) { log("mark 请求无 Cookie 头"); return; }
     try { setData(cookie, "cmcc_pending_cookie"); setData(String(Date.now()), "cmcc_pending_cookie_at"); } catch (e) {}
+    try {
+      var l3 = loadAccountsV3();
+      var mtk = /(?:^|;\s*)[A-Za-z0-9_]*SESSION_TOKEN=([^;]+)/.exec(cookie);
+      var dup3 = false;
+      l3.forEach(function (x) { if (mtk && x.cookie.indexOf(mtk[1]) !== -1) { x.cookie = cookie; x.saved_at = Date.now(); dup3 = true; } });
+      if (!dup3) l3.push({ phone: "", cookie: cookie, saved_at: Date.now() });
+      while (l3.length > 6) l3.shift();
+      setData(JSON.stringify(l3), "cmcc_accounts_v3");
+    } catch (e) {}
     var pairs = String(cookie).split(";");
     var found = null;
     for (var i = 0; i < pairs.length; i++) {
@@ -326,11 +335,15 @@ function writeBoxCk(phone, ticket) {
 
 // ---- 按号 Cookie jar（学官方余量脚本：号码是变量，抓到哪个号就存哪个号的整串 Cookie，任务按号取用） ----
 function loadAccountsV3() {
-  try { var a = JSON.parse(getData("cmcc_accounts_v3") || "[]"); if (Array.isArray(a)) return a.filter(function (x) { return x && x.phone && x.cookie; }); } catch (e) {}
+  try { var a = JSON.parse(getData("cmcc_accounts_v3") || "[]"); if (Array.isArray(a)) return a.filter(function (x) { return x && x.cookie; }); } catch (e) {}
   return [];
 }
 function upsertAccount(phone, cookie) {
   var list = loadAccountsV3();
+  try {
+    var mmc = /(?:^|;\s*)[A-Za-z0-9_]*SESSION_TOKEN=([^;]+)/.exec(cookie);
+    if (mmc) { var tk = mmc[1]; list = list.filter(function (x) { return !(x.cookie.indexOf(tk) !== -1 && x.phone !== phone); }); }
+  } catch (e) {}
   var changed = false, hit = null;
   list.forEach(function (x) { if (x.phone === phone) hit = x; });
   if (hit) { if (hit.cookie !== cookie) { hit.cookie = cookie; changed = true; } hit.saved_at = Date.now(); }
@@ -575,6 +588,24 @@ async function runWithSession(session) {
   return { ok: ok, lines: lines };
 }
 
+async function markstatusRaw(session) {
+  var r = await httpPost(API_MARK + "/mark31/markstatus", "{}", apiHeaders(session.referer, session.sessionCookie));
+  var resp = parseJsonSafe(r.body) || {};
+  return { code: resp.code || "", body: r.body || "", data: resp.data || {} };
+}
+function identifyPhone(body) {
+  var arg = parseArgument();
+  var phones = [];
+  for (var i = 1; i <= 4; i++) { var p = String(arg["phone" + i] || "").trim(); if (/^1\d{10}$/.test(p)) phones.push(p); }
+  for (var a = 0; a < phones.length; a++) { if (body.indexOf(phones[a]) !== -1) return phones[a]; }
+  var ms = body.match(/1\d{2}\*+\d{4}/g) || [];
+  for (var b = 0; b < ms.length; b++) {
+    var head = ms[b].slice(0, 3), tail = ms[b].slice(-4);
+    for (var c = 0; c < phones.length; c++) { if (phones[c].slice(0, 3) === head && phones[c].slice(-4) === tail) return phones[c]; }
+  }
+  return "";
+}
+
 async function runCheckin(acc) {
   var hasJwt = !!loadJwt(acc.phone);
   var hasTicket = !!(acc.ticket || savedTicketFor(acc.phone));
@@ -651,9 +682,40 @@ async function cronMain() {
     });
   }
 
+  var doneMap = {};
+  if (mode === "checkin") {
+    var pool = loadAccountsV3().filter(function (x) { return !x.phone; });
+    pool.sort(function (a, b) { return (b.saved_at || 0) - (a.saved_at || 0); });
+    for (var pi = 0; pi < pool.length; pi++) {
+      var jarC = pool[pi].cookie;
+      var sessP = { sessionCookie: { raw: jarC }, referer: BASE + "/qwhdhub/qwhdmark/" + ACTIVITY_ID + "?channelId=" + CHANNEL_ID, phone: "" };
+      var rawMs = null;
+      try { rawMs = await markstatusRaw(sessP); } catch (e) {}
+      if (!rawMs || rawMs.code !== "SUCCESS") continue;
+      var owner = identifyPhone(rawMs.body);
+      if (!owner || doneMap[owner]) continue;
+      var inRoster = false;
+      accounts.forEach(function (a2) { if (a2.phone === owner) inRoster = true; });
+      if (!inRoster) continue;
+      sessP.phone = owner;
+      try {
+        var rr = await runWithSession(sessP);
+        if (!rr.ok) allOk = false;
+        sections.push("👤 " + phoneTag(owner) + "\n" + rr.lines.join("\n"));
+      } catch (e) {
+        allOk = false;
+        sections.push("👤 " + phoneTag(owner) + "\n❌ 签到失败: " + (e.message || e));
+      }
+      upsertAccount(owner, jarC);
+      doneMap[owner] = true;
+      didWork = true;
+    }
+  }
+
   for (var j = 0; j < accounts.length; j++) {
     var acc = accounts[j];
     var tag = phoneTag(acc.phone);
+    if (doneMap[acc.phone]) { didWork = true; continue; }
     try { writeBoxCk(acc.phone, savedTicketFor(acc.phone) || acc.ticket); } catch (e) {}
     try {
       if (mode === "keepalive") {
