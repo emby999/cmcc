@@ -1,12 +1,13 @@
-// 中国移动「签到专属AI豆」话费券自动兑换（Quantumult X）— 2026-12-07 按 yupaiLy/cmcc-auto-checkin 的 cmcc_gold.py 移植
+// 中国移动「签到专属AI豆」话费券自动兑换（Quantumult X）— 2026-12-07 按 yupaiLy/cmcc-auto-checkin 的 cmcc_gold.py 全新移植
 // 用途：签到有礼页「签到专属AI豆兑换」商城自动兑换话费券（AI豆 1:1 抵扣月度话费额度，
 //       getExchangeList 的 currentFee 即 AI豆余额）。话费券每日限量、先到先得。
 // 兑换策略（照原脚本 issue #12）：只兑话费券，按面额从高到低顶格兑——
 //   5元 → 2元 → 1.5元 → 1元；0.5 元档与「充值加赠券」一律不兑。
 //   每兑一张重新取余额与状态再选下一档；库存 stock<=100 视为已抢光（前端同款判定）；
 //   商品每期限兑一次（兑过显示 USED），AI豆不足/当日抢光/已兑过均安全跳过，重复运行幂等。
+//   错误码（原版）：1 内部员工不在兑换范围；2/3 今日已抢光；其他 兑换失败。
 // 会话：与签到脚本共用同一套 SSO/JWT——票据由 CMCC-Checkin-QX2.js 的抓取行存入本机，
-//       BoxJS 里填 phone1~phone4（有几个填几个），逐号执行、一条汇总通知。
+//       BoxJS 里填 phone1~phone4，逐号执行、一条汇总通知。本文件只有兑换，没有其他逻辑。
 // QX 任务行（task_local，每天 09:05）：
 //   5 9 * * * https://raw.githubusercontent.com/emby999/cmcc/main/CMCC-Gold-QX2.js, tag=AI豆兑换话费券, enabled=true
 
@@ -154,6 +155,7 @@ function saveJwt(phone, jwt) {
 async function exchangeSession(acc) {
   var jar = new Jar();
   var r1 = await httpGet(SSO_LOGIN + "?dlwmh=true&actUrl=" + encodeURIComponent(ACT_URL), { "User-Agent": USER_AGENT, "Accept-Language": "zh-CN,zh-Hans;q=0.9" }, jar);
+  if (r1.status !== 200) throw new Error("登录页 HTTP " + r1.status + "，SSO 入口可能已变更");
   var m = /loginPath\s*=\s*'([^']+)'/.exec(r1.body || "");
   if (!m) throw new Error("登录页未返回 sid，SSO 入口可能已变更");
   var loginUrl = BASE + "/qwhdsso" + m[1];
@@ -175,12 +177,13 @@ async function exchangeSession(acc) {
     if (!acc.ticket) throw new Error("无缓存 JWT 且未抓到票据（请在 App 打开一次签到页）");
     var rt = await httpPost(loginUrl, Object.assign({}, baseBody, { jwtToken: null, token: acc.ticket }), { "User-Agent": USER_AGENT }, jar);
     var ct = parseJsonSafe(rt.body) || {};
-    if (ct.code !== "SUCCESS") throw new Error("appTokenLogin 失败: " + (ct.msg || ct.code || "未知"));
+    if (ct.code !== "SUCCESS") throw new Error("appTokenLogin 失败: " + (ct.code || "") + " " + (ct.msg || "") + " —— 通常是 app_token 过期，请重新抓包更新凭证");
     resp = ct;
   }
   var data = resp.data || {};
   if (data.jwt) saveJwt(acc.phone, data.jwt);
   if (!data.url) throw new Error("登录响应无活动页地址");
+  if (String(data.url).indexOf("https://wx.10086.cn/") !== 0) throw new Error("登录响应活动页地址不在白名单");
   await httpGet(data.url, { "User-Agent": USER_AGENT }, jar);
   if (!jar.sessionToken()) throw new Error("未取得活动会话令牌，会话兑换失败");
   return { jar: jar, referer: data.url, viaJwt: viaJwt };
