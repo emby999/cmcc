@@ -192,7 +192,7 @@ function captureBindPhone() {
     if (ticket && Date.now() - at < 30 * 60 * 1000) {
       if (savedTicketFor(found) !== ticket) {
         saveTicketFor(found, ticket);
-        writeBoxCk(found, ticket);
+        if (!writeBoxCk(found, ticket)) notify("⚠️ 票据已绑定但写 BoxJS 失败", phoneTag(found), "BoxJS 存储里没找到这个应用的数据区，把这条截图发我。");
         notify("✅ 票据已按号码绑定", phoneTag(found), "这个号的票据已存好，并自动写入 BoxJS 对应号的 ck 栏。继续换下一个号登录、打开签到页，直到每个号都绑定。");
         log("ticket bound for " + phoneTag(found));
       } else { writeBoxCk(found, ticket); log("票据已绑定过 " + phoneTag(found)); }
@@ -500,13 +500,15 @@ async function runWithSession(session) {
 async function runCheckin(acc) {
   var hasJwt = !!loadJwt(acc.phone);
   var hasTicket = !!(acc.ticket || savedTicketFor(acc.phone));
+  var mintErr = "";
   if (hasJwt || hasTicket) {
     try {
       var session = await mintSession(acc);
       return await runWithSession(session);
     } catch (e) {
       // 票据/JWT 换会话失败（如 APP登录状态已过期）：不直接报错，改走抓到的签到页会话
-      log("[" + phoneTag(acc.phone) + "] 换会话失败，改走会话兜底: " + (e.message || e));
+      mintErr = (e.message || String(e));
+      log("[" + phoneTag(acc.phone) + "] 换会话失败，改走会话兜底: " + mintErr);
     }
   }
   var sessions = loadSessions();
@@ -517,8 +519,10 @@ async function runCheckin(acc) {
         return await runWithSession({ sessionCookie: { name: sessions[i].name, value: sessions[i].value }, referer: BASE + "/qwhdhub/qwhdmark/" + ACTIVITY_ID + "?channelId=" + CHANNEL_ID });
       } catch (e) { lastErr = e; }
     }
-    throw lastErr || new Error("抓到的会话已失效");
+    var se = lastErr ? (lastErr.message || String(lastErr)) : "抓到的会话已失效";
+    throw new Error((mintErr ? "换会话失败[" + mintErr + "]；" : "") + "会话兜底失败[" + se + "]");
   }
+  if (mintErr) throw new Error("换会话失败[" + mintErr + "]；且无抓到的会话可兜底");
   throw new Error("无可用凭证：先打开移动 App 首页停留几秒抓票据（或把票据粘到 BoxJS 的 ck 里）");
 }
 
@@ -550,6 +554,7 @@ async function cronMain() {
   for (var j = 0; j < accounts.length; j++) {
     var acc = accounts[j];
     var tag = phoneTag(acc.phone);
+    try { writeBoxCk(acc.phone, savedTicketFor(acc.phone) || acc.ticket); } catch (e) {}
     try {
       if (mode === "keepalive") {
         var ks = await mintSession(acc);
