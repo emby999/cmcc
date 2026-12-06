@@ -3,7 +3,8 @@
 // 进页接口：_pub/rec_login（GET 后 POST）-> queryActivityInfo -> querySignActInfo（打卡）
 //   -> getPrizeList -> queryDrawPrizeInfo -> queryYnActInfo（云南专区）。
 // 号码识别：rec_login 直接返回 phone/mobile，会话本身绑着那个号，脚本与配置尾号核对后上报。
-// 打卡动作接口尚未抓到：需在 App 点一次打卡（探针开着），抓到后补自动打卡。
+// 打卡动作：signFinishTask {"taskId": id}（探针 2026-12-07 03:09 实测，code=0 成功；160030 为原版定义的网络异常，退避重试）。
+// 领券：receiveWy {"prizeId": id}（探针 03:10 实测 code=0，已领到一张券；getPrizeList 的 prizeId）。
 // 周三 8 点抢券：秒杀模式（SEKILL_ENABLED=true）连发 drawPrize；任务行改到周三 07:55。
 // 凭证与签到脚本共用：票据由 CMCC-Checkin-QX2.js 的抓取行存入（cmcc_ticket_<尾号>），
 // JWT 按号码缓存在 cmcc_jwt_<尾号>，手机号读 BoxJS 的 phone1~phone4。
@@ -258,6 +259,21 @@ function signTaskLines(tasks) {
   return lines;
 }
 
+// signFinishTask 单次上报；160030 按原版退避（0/3/8 秒）重试，其余码直接返回。
+async function signFinishOnce(jar, referer, tid) {
+  var last = { ok: false, code: "", msg: "" };
+  var waits = [0, 3, 8];
+  for (var i = 0; i < waits.length; i++) {
+    if (waits[i]) await sleep(waits[i] * 1000);
+    var resp = await wedPostRaw(jar, referer, API_WED + "/signFinishTask", { taskId: tid });
+    var code = String(resp.code);
+    if (code === "0") return { ok: true, code: code, msg: resp.msg || "" };
+    last = { ok: false, code: code, msg: resp.msg || "" };
+    if (code !== "160030") break;
+  }
+  return last;
+}
+
 async function runWed(acc) {
   var sess = await exchangeSession(acc, WED_ACT_URL);
   var jar = sess.jar, referer = sess.referer;
@@ -280,25 +296,58 @@ async function runWed(acc) {
   lines.push("活动: 拼图 " + (act.isPictureShow ? "有" : "无") + "，打卡模块 " + (act.isSignShow ? "有" : "无") + "，订阅 " + (act.subscribeStatus || "?"));
   if (act.telNo) lines.push("活动页号码: 尾号 " + String(act.telNo).slice(-4));
 
-  // 3) 打卡状态与任务清单
+  // 3) 打卡状态与任务清单；未完成任务逐一 signFinishTask 上报（邀请/充值类不做）
   var sign = await wedApi(jar, referer, "querySignActInfo");
   lines.push("打卡: 今日" + (sign.isTodaySign ? "已打卡" : "未打卡") + "，累计 " + (sign.signTimes || 0) + " 天" + (sign.isBroken ? "（已断签）" : "") + (sign.isEndMonth ? "（本月已结束）" : ""));
   lines = lines.concat(signTaskLines(sign.taskList || []));
+  if (!DRY_RUN) {
+    var todo = (sign.taskList || []).filter(function (t) {
+      var title = (t.title || "") + (t.description || "");
+      if (t.status === 2) return false;
+      if (typeof t.requireTimes === "number" && (t.completedTimes || 0) >= t.requireTimes) return false;
+      if (/邀请|充值/.test(title)) return false;
+      return true;
+    });
+    for (var ti = 0; ti < todo.length; ti++) {
+      var t = todo[ti];
+      var r = await signFinishOnce(jar, referer, t.taskId);
+      lines.push((r.ok ? "✓ 打卡任务完成: " : "→ 打卡任务失败: ") + (t.title || t.taskId) + (r.ok ? "" : "（" + r.code + " " + (r.msg || "") + "）"));
+    }
+    if (todo.length) {
+      var sign2 = await wedApi(jar, referer, "querySignActInfo");
+      lines.push("打卡复查: 今日" + (sign2.isTodaySign ? "已打卡" : "仍未打卡") + "，累计 " + (sign2.signTimes || 0) + " 天");
+    }
+  }
 
-  // 4) 券列表
+  // 4) 券列表 + 领取（receiveWy {"prizeId": id}；未开场/已领等码只上报不报错）
+  var prizes = [];
   try {
     var pl = await wedApi(jar, referer, "getPrizeList");
-    var prizes = pl.prizeList || [];
+    prizes = pl.prizeList || [];
     if (prizes.length) lines.push("券: " + prizes.map(function (p) { return (p.prizeName || p.name || p.title || "券") + (p.num != null ? "x" + p.num : ""); }).join("；"));
   } catch (e) { lines.push("券列表查询失败: " + (e.message || e)); }
+  if (!DRY_RUN && prizes.length) {
+    for (var pi = 0; pi < prizes.length; pi++) {
+      var pz = prizes[pi];
+      var pid = pz.prizeId || pz.id;
+      if (!pid) continue;
+      var rr = await wedPostRaw(jar, referer, API_WED + "/receiveWy", { prizeId: pid });
+      var rc = String(rr.code);
+      if (rc === "0") {
+        var rd = rr.data || {};
+        lines.push("✓ 已领: " + (rd.prizeName || pz.prizeName || pz.name || pid) + (rd.couponCode ? "（券码已下发）" : ""));
+      } else {
+        lines.push("→ 未领: " + (pz.prizeName || pz.name || pid) + "（" + rc + " " + (rr.msg || "") + "）");
+      }
+    }
+  }
 
-  // 5) 云南专区登记 + 抽奖状态
-  try { await wedApi(jar, referer, "queryYnActInfo"); lines.push("云南专区: 已登记"); } catch (e) { lines.push("云南专区: " + (e.message || e)); }
+  // 5) 云南专区登记 + 抽奖状态（queryYnActInfo 实测常回 160001 未开始，不当错误）
+  var yn = await wedPostRaw(jar, referer, API_WED + "/queryYnActInfo", {});
+  lines.push("云南专区: " + (String(yn.code) === "0" ? "已登记" : "未开（" + yn.code + " " + (yn.msg || "") + "）"));
   var dp = await wedApi(jar, referer, "queryDrawPrizeInfo");
   lines.push("抽奖状态: " + (dp.rdStatus != null ? dp.rdStatus : "?"));
 
-  // 打卡动作接口尚未抓到（需在 App 点一次打卡，探针记录后补上）；本轮只读不领券。
-  if (!sign.isTodaySign) lines.push("[待补] 今日未打卡：打卡动作接口待抓取，抓到后自动打卡");
   if (DRY_RUN) lines.push("[dry-run] 只读状态");
   return lines;
 }
